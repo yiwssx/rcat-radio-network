@@ -34,6 +34,8 @@ jobs:
           node-version: '24'
 
       - name: Validate isolated public schedule exporter (no host calls)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s scripts -p 'test_rrn28_public_schedule.py'
 
       - name: Validate source and create candidate
@@ -138,6 +140,30 @@ jobs:
             echo "PASS: compiled Chromium screenshot ${label} (${size})"
           done
 
+      - name: Build and smoke-test isolated Stage profile (local only; never upload/deploy Stage archive)
+        working-directory: listener-web
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../scripts -p test_rrn_stage_listener_admission.py
+          bash scripts/prepare-static-release.sh --stage
+          (cd artifacts && sha256sum -c rrn-stage-listener-dist.tar.gz.sha256)
+          python3 -I -m http.server 4174 --bind 127.0.0.1 --directory dist > /tmp/rrn-stage-preview.log 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for attempt in $(seq 1 25); do
+            if curl --fail --silent http://127.0.0.1:4174/rcat-stage-profile.json -o /tmp/rrn-stage-profile.json; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          [[ "$ready" == 1 ]] || { cat /tmp/rrn-stage-preview.log; exit 1; }
+          node -e 'const p=require("/tmp/rrn-stage-profile.json"); if(p.component!=="radio-listener-static-stage" || p.schema!==1 || p.source_sha!==process.env.GITHUB_SHA) process.exit(1)'
+          chrome_bin="$(command -v google-chrome || command -v chromium)"
+          node scripts/test-stage-browser.mjs "$chrome_bin"
+
       - name: Upload verified deployable static files + SHA-256
         uses: actions/upload-artifact@v4
         with:
@@ -162,6 +188,7 @@ jobs:
             echo "- Production Vite build: required"
             echo "- Local HTTP smoke: required"
             echo "- Real Chromium screenshots: Desktop, Tablet, Mobile (included in artifact)"
+            echo "- Isolated Stage profile: admission unit tests, build, checksum and local-only Chromium smoke (not uploaded, signed or deployed)"
             echo "- Owner-supplied RCAT.png checksum: required"
             echo "- Download artifact from this Actions run (retained 14 days)"
             echo "- **Not deployed:** Apache/Icecast/LibreTime remain untouched"
