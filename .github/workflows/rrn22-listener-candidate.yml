@@ -12,6 +12,8 @@ on:
       - '.github/workflows/signed-source-release.yml'
       - 'scripts/rrn-stage-listener-admission.py'
       - 'scripts/test_rrn_stage_listener_admission.py'
+      - 'scripts/rrn-stage-listener-adapter.py'
+      - 'scripts/test_rrn_stage_listener_adapter.py'
 
 permissions:
   contents: read
@@ -148,7 +150,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../scripts -p test_rrn_stage_listener_admission.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../scripts -p 'test_rrn_stage_listener_*.py'
           bash scripts/prepare-static-release.sh --stage
           (cd artifacts && sha256sum -c rrn-stage-listener-dist.tar.gz.sha256)
           python3 -I -m http.server 4174 --bind 127.0.0.1 --directory dist > /tmp/rrn-stage-preview.log 2>&1 &

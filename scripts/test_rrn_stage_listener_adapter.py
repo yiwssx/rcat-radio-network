@@ -1,0 +1,352 @@
+"""No root, systemd, network or real Host access; exercise protected transaction logic."""
+import hashlib
+import io
+import importlib.util
+import json
+import os
+import py_compile
+from pathlib import Path
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch
+import unittest
+
+spec = importlib.util.spec_from_file_location('radio_adapter', Path(__file__).with_name('rrn-stage-listener-adapter.py'))
+adapter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adapter)
+
+from test_rrn_stage_listener_admission import candidate, SOURCE
+
+MACHINE = 'a' * 32
+SECOND_SOURCE = '2' * 40
+
+
+class Runtime:
+    def __init__(self):
+        self.active = False
+        self.healthy = True
+        self.occupied = False
+        self.starts = 0
+        self.checks = []
+
+    def host_id(self):
+        return MACHINE
+
+    def inspect(self):
+        if self.occupied:
+            raise adapter.Refused('foreign port')
+        return self.active
+
+    def start(self):
+        if not self.active:
+            self.active = True
+            self.starts += 1
+
+    def health(self, manifest):
+        self.checks.append(manifest)
+        if not self.active or not self.healthy:
+            raise adapter.Refused('mock health failed')
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.root.chmod(0o755)
+        for name, mode in [('inbox', 0o700), ('receipts', 0o700), ('transactions', 0o700), ('releases', 0o755)]:
+            p = self.root / name
+            p.mkdir()
+            p.chmod(mode)
+        self.put('lock', b'')
+        self.put('target.json', adapter.json_bytes({
+            'schema': 1, 'component': adapter.COMPONENT, 'machine_id': MACHINE,
+            'port': adapter.PORT, 'unit': adapter.UNIT, 'root': str(adapter.ROOT),
+        }))
+        self.runtime = Runtime()
+        self.now = 9000
+        self.a = adapter.StageAdapter(self.root, os.getuid(), self.runtime, now=lambda: self.now)
+
+    def put(self, name, content, mode=0o600):
+        p = self.root / name
+        p.write_bytes(content)
+        p.chmod(mode)
+
+    def admit(self, second=False):
+        overrides = None
+        if second:
+            overrides = {'rcat-stage-profile.json': json.dumps({
+                'schema': 1, 'component': adapter.COMPONENT, 'source_sha': SECOND_SOURCE
+            }).encode(), 'assets/index.js': b'const offline = 2;'}
+        stream, receipt = candidate(overrides)
+        if second:
+            receipt['source_sha'] = SECOND_SOURCE
+        digest = receipt['archive_sha256']
+        self.put('inbox/' + digest + '.tar.gz', stream.getvalue())
+        self.put('approval.json', adapter.json_bytes(receipt))
+        return receipt
+
+    def auth(self, receipt, number, operation='activate', current=None, **overrides):
+        q = {
+            'schema': 1, 'component': adapter.COMPONENT, 'operation': operation,
+            'request_id': f'{number:032x}', 'machine_id': MACHINE, 'source_sha': receipt['source_sha'],
+            'archive_sha256': receipt['archive_sha256'], 'expected_current': current,
+            'expected_previous': self.a.pointer('previous'),
+            'expected_journal_request_id': self.a.journal()['request_id'] if self.a.journal() is not None else None,
+            'not_after': self.now + 600
+        }
+        q.update(overrides)
+        self.put('transaction.json', adapter.json_bytes(q))
+        return q
+
+    def run_action(self, action):
+        with self.a.lock():
+            return self.a.apply(action)
+
+    def preflight(self):
+        with self.a.lock():
+            return self.a.preflight()
+
+    def verify(self):
+        with self.a.lock():
+            return self.a.verify()
+
+    def first(self):
+        r = self.admit()
+        self.auth(r, 1)
+        self.run_action('activate')
+        return r
+
+    def test_initial_activation_and_replay(self):
+        r = self.admit()
+        q = self.auth(r, 1)
+        self.preflight()
+        self.assertFalse((self.root / 'journal.json').exists())
+        self.assertFalse((self.root / 'transactions' / q['request_id']).exists())
+        result = self.run_action('activate')
+        self.assertEqual(result['archive_sha256'], r['archive_sha256'])
+        self.assertEqual(self.runtime.starts, 1)
+        self.assertEqual(self.verify()['status'], 'healthy')
+        self.assertEqual((self.root / 'current').readlink().as_posix(), 'releases/' + r['archive_sha256'])
+        self.assertTrue((self.root / 'transactions' / q['request_id']).is_file())
+        self.auth(r, 1, current=r['archive_sha256'])
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+
+    def test_second_release_and_explicit_rollback(self):
+        old = self.first()
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'])
+        self.run_action('activate')
+        self.assertEqual(self.runtime.starts, 1)  # atomic pointer, no service restart
+        self.assertEqual(self.verify()['previous_archive_sha256'], old['archive_sha256'])
+        self.auth(old, 3, 'rollback', new['archive_sha256'])
+        self.assertEqual(self.run_action('rollback')['archive_sha256'], old['archive_sha256'])
+        self.assertEqual(self.verify()['source_sha'], old['source_sha'])
+
+    def test_failure_blocks_new_activation_and_explicit_recovery(self):
+        old = self.first()
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'])
+        # Baseline is healthy; fail only when adapter has attempted the new health.
+        original = self.runtime.health
+        def health(manifest):
+            if manifest.get('assets/index.js') == (len(b'const offline = 2;'), hashlib.sha256(b'const offline = 2;').hexdigest()):
+                raise adapter.Refused('new release unhealthy')
+            original(manifest)
+        self.runtime.health = health
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.assertEqual(self.a.journal()['status'], 'failed')
+        self.assertEqual(self.a.pointer('current'), new['archive_sha256'])
+        self.auth(new, 3, current=new['archive_sha256'])
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.auth(old, 4, 'rollback', new['archive_sha256'])
+        self.assertEqual(self.run_action('rollback')['archive_sha256'], old['archive_sha256'])
+        self.assertEqual(self.verify()['status'], 'healthy')
+
+    def test_first_failure_has_no_invented_rollback(self):
+        r = self.admit()
+        self.auth(r, 1)
+        self.runtime.healthy = False
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.auth(r, 2, 'rollback', r['archive_sha256'])
+        with self.assertRaises(adapter.Refused):
+            self.run_action('rollback')
+        self.assertEqual(self.a.journal()['status'], 'failed')
+
+    def test_reject_expiry_wrong_target_wrong_baseline(self):
+        r = self.admit()
+        for i, bad in enumerate([{'not_after': self.now - 1}, {'machine_id': 'b'*32},
+                                 {'source_sha': '3'*40}, {'expected_current': '0'*64}], 1):
+            self.auth(r, i, **bad)
+            with self.assertRaises((adapter.Refused, ValueError)):
+                self.run_action('activate')
+        self.assertFalse((self.root / 'journal.json').exists())
+
+    def test_archive_changed_after_receipt_and_foreign_port(self):
+        r = self.admit()
+        self.auth(r, 1)
+        self.runtime.occupied = True
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.runtime.occupied = False
+        self.put('inbox/' + r['archive_sha256'] + '.tar.gz', b'tamper')
+        with self.assertRaises(ValueError):
+            self.run_action('activate')
+        self.assertFalse((self.root / 'journal.json').exists())
+
+    def test_unsafe_pointer_and_drifted_file_refused(self):
+        r = self.first()
+        p = self.root / 'releases' / r['archive_sha256'] / 'index.html'
+        p.write_bytes(b'changed')
+        with self.assertRaises(adapter.Refused):
+            self.verify()
+        (self.root / 'current').unlink()
+        (self.root / 'current').symlink_to('/etc')
+        with self.assertRaises(adapter.Refused):
+            self.verify()
+
+    def test_pending_journal_requires_exact_recovery(self):
+        old = self.first()
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'])
+        # Simulate a failure AFTER consume/journal but before mutating pointers.
+        original = self.a.prepare
+        def fail(*arguments):
+            raise adapter.Refused('pre-switch exception')
+        self.a.prepare = fail
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.a.prepare = original
+        self.assertEqual(self.a.pointer('current'), old['archive_sha256'])
+        self.auth(new, 3, current=old['archive_sha256'])
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.auth(old, 4, 'rollback', old['archive_sha256'])
+        self.assertEqual(self.run_action('rollback')['archive_sha256'], old['archive_sha256'])
+        self.assertEqual(self.verify()['status'], 'healthy')
+
+    def test_protected_files_and_lock_refuse_bad_modes(self):
+        r = self.admit()
+        self.auth(r, 1)
+        (self.root / 'approval.json').chmod(0o644)
+        with self.assertRaises(adapter.Refused):
+            self.preflight()
+        (self.root / 'approval.json').chmod(0o600)
+        (self.root / 'lock').chmod(0o644)
+        with self.assertRaises(adapter.Refused):
+            self.preflight()
+
+    def test_stale_generation_and_previous_pointer_binding(self):
+        old = self.first()
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'], expected_journal_request_id=None)
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+        self.auth(new, 3, current=old['archive_sha256'], expected_previous='4'*64)
+        with self.assertRaises(adapter.Refused):
+            self.run_action('activate')
+
+    def test_journal_consumed_binding_and_symlink_refusal(self):
+        self.first()
+        marker = self.root / 'transactions' / f'{1:032x}'
+        record = json.loads(marker.read_text())
+        self.put('transactions/' + f'{1:032x}', adapter.json_bytes(dict(record, machine_id='b'*32)))
+        with self.assertRaises(adapter.Refused):
+            self.verify()
+        marker.unlink()
+        marker.symlink_to(self.root / 'transaction.json')
+        with self.assertRaises(OSError):
+            self.verify()
+
+    def test_cli_refuses_untrusted_sibling_before_import(self):
+        # Even if running tests as root, /tmp or equivalent nonprotected source
+        # path must be refused before the sibling fixture is executed.
+        script = self.root / 'rrn-stage-listener-adapter.py'
+        script.write_bytes(Path(adapter.__file__).read_bytes())
+        marker = self.root / 'imported'
+        (self.root / 'rrn-stage-listener-admission.py').write_text(
+            'from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n')
+        for flags in ([], ['-I', '-B']):
+            done = subprocess.run([sys.executable, *flags, str(script), '--preflight'],
+                                  capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertFalse(marker.exists())
+
+    def test_admission_loader_ignores_forged_cached_bytecode(self):
+        source = (Path(adapter.__file__).parent / 'rrn-stage-listener-admission.py').read_bytes()
+        p = self.root / 'rrn-stage-listener-admission.py'
+        marker = self.root / 'cached-imported'
+        fixture = ('from pathlib import Path\nPath(' + repr(str(marker)) + ').touch()\n').encode()
+        p.write_bytes(fixture + b'#' + b' ' * (len(source) - len(fixture) - 1))
+        timestamp = 1000000000
+        os.utime(p, (timestamp, timestamp))
+        py_compile.compile(str(p), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        p.write_bytes(source)
+        os.utime(p, (timestamp, timestamp))
+        original = adapter.admission
+        try:
+            with patch.object(adapter, 'HERE', self.root):
+                adapter.load_admission()
+            self.assertEqual(adapter.admission.COMPONENT, adapter.COMPONENT)
+            self.assertFalse(marker.exists())
+        finally:
+            adapter.admission = original
+
+    def test_unit_identity_refuses_loaded_execstart_or_dropin_drift(self):
+        fields = {'FragmentPath': str(adapter.UNIT_PATH), 'DropInPaths': '',
+                  'NeedDaemonReload': 'no', 'LoadState': 'loaded', 'UnitFileState': 'static',
+                  'ActiveState': 'inactive', 'MainPID': '0',
+                  'ExecStart': '{ path=/usr/bin/python3 ; argv[]=' + adapter.EXPECTED_ARGV +
+                               ' ; ignore_errors=no ; start_time=[n/a] ; }'}
+        self.assertEqual(adapter.validate_unit_fields(fields), (False, 0))
+        for bad in ({'DropInPaths': '/etc/override.conf'}, {'NeedDaemonReload': 'yes'},
+                    {'ExecStart': fields['ExecStart'].replace('127.0.0.1','0.0.0.0')}):
+            with self.assertRaises(adapter.Refused):
+                adapter.validate_unit_fields(dict(fields, **bad))
+
+    def test_read_only_readiness_wait_not_restart(self):
+        r = adapter.LocalRuntime()
+        with patch.object(r, 'inspect', side_effect=[False, adapter.NotReady('starting'), True]), \
+                patch.object(r, 'command') as command, patch.object(adapter.time, 'sleep'):
+            r.start()
+        command.assert_called_once_with('start', adapter.UNIT)
+
+    def test_health_checks_actual_fixed_loopback_bytes_and_root_index(self):
+        runtime = adapter.LocalRuntime()
+        content = b'expected compiled index'
+        manifest = {'index.html': (len(content), hashlib.sha256(content).hexdigest())}
+        class Response(io.BytesIO):
+            status = 200
+        with patch.object(runtime, 'inspect', return_value=True), \
+                patch.object(adapter.urllib.request, 'build_opener') as build:
+            open_mock = build.return_value.open
+            open_mock.side_effect = [Response(content), Response(content)]
+            runtime.health(manifest)
+            self.assertEqual([c.args[0] for c in open_mock.call_args_list],
+                             ['http://127.0.0.1:18600/index.html', 'http://127.0.0.1:18600/'])
+            proxy, redirect = build.call_args.args
+            self.assertEqual(proxy.proxies, {})
+            self.assertIsInstance(redirect, adapter.NoRedirect)
+            open_mock.side_effect = [Response(b'wrong')]
+            with self.assertRaises(adapter.Refused):
+                runtime.health(manifest)
+
+    def test_locked_txn_refuses_concurrent_lock(self):
+        with self.a.lock():
+            with self.assertRaises(BlockingIOError):
+                with self.a.lock():
+                    self.fail('unexpected second lock')
+
+    def test_port_parser_detects_ipv4_and_ipv6_conflicts(self):
+        lines = 'header\n 0: 0100007F:48A8 00000000:0000 0A 0:0 0:0 0 0 0 42\n'
+        ipv6 = 'header\n 0: 00000000000000000000000000000000:48A8 00000000:0000 0A 0:0 0:0 0 0 0 43\n'
+        self.assertEqual(adapter.port_entries(lines, ipv6), [(4, '0100007F', '42'), (6, '00000000000000000000000000000000', '43')])
+
+
+if __name__ == '__main__':
+    unittest.main()
