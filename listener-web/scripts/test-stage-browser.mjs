@@ -23,7 +23,7 @@ const profile = await mkdtemp(join(tmpdir(), 'rrn-stage-chrome-'));
 const chrome = spawn(chromeBin, [
   '--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run',
   '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-proxy-server',
-  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+  '--host-resolver-rules=EXCLUDE 127.0.0.1, MAP * ~NOTFOUND',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
   '--user-data-dir=' + profile, 'about:blank',
 ], { stdio: 'ignore' });
