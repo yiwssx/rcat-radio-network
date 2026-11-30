@@ -9,6 +9,9 @@ on:
     paths:
       - 'listener-web/**'
       - '.github/workflows/rrn22-listener-candidate.yml'
+      - '.github/workflows/signed-source-release.yml'
+      - 'scripts/rrn-stage-listener-admission.py'
+      - 'scripts/test_rrn_stage_listener_admission.py'
 
 permissions:
   contents: read
@@ -163,6 +166,12 @@ jobs:
           node -e 'const p=require("/tmp/rrn-stage-profile.json"); if(p.component!=="radio-listener-static-stage" || p.schema!==1 || p.source_sha!==process.env.GITHUB_SHA) process.exit(1)'
           chrome_bin="$(command -v google-chrome || command -v chromium)"
           node scripts/test-stage-browser.mjs "$chrome_bin"
+          # Exercise the signer's exact unsigned two-file verifier without signing/uploading Stage.
+          candidate_dir="$(mktemp -d)"
+          cp artifacts/rrn-stage-listener-dist.tar.gz artifacts/rrn-stage-listener-dist.tar.gz.sha256 "$candidate_dir/"
+          archive_sha256="$(sha256sum "$candidate_dir/rrn-stage-listener-dist.tar.gz" | cut -d' ' -f1)"
+          PYTHONDONTWRITEBYTECODE=1 python3 ../scripts/rrn-stage-listener-admission.py --check-unsigned-candidate "$candidate_dir" "$GITHUB_SHA" "$archive_sha256"
+          tar --compare --gzip --file=artifacts/rrn-stage-listener-dist.tar.gz --directory=dist
 
       - name: Upload verified deployable static files + SHA-256
         uses: actions/upload-artifact@v4

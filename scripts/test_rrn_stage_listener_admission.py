@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('rrn_stage', Path(__file__).with_name('rrn-stage-listener-admission.py'))
@@ -74,6 +75,44 @@ class AdmissionTests(unittest.TestCase):
         stream, receipt = candidate(link=True)
         with self.assertRaises(ValueError):
             stage.verify_archive(stream, receipt)
+
+    def test_unsigned_publisher_candidate_exact_files_and_binding(self):
+        stream, receipt = candidate()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            archive = directory / stage.ARCHIVE
+            checksum = directory / (stage.ARCHIVE + '.sha256')
+            archive.write_bytes(stream.getvalue())
+            checksum.write_text(f"{receipt['archive_sha256']}  {stage.ARCHIVE}\n")
+            self.assertEqual(stage.verify_candidate(directory, SOURCE, receipt['archive_sha256']),
+                             receipt['archive_sha256'])
+            for invalid_source in ('main', '0' * 40):
+                with self.assertRaises(ValueError):
+                    stage.verify_candidate(directory, invalid_source, receipt['archive_sha256'])
+            with self.assertRaises(ValueError):
+                stage.verify_candidate(directory, SOURCE, '0' * 64)
+            extra = directory / 'unexpected.txt'
+            extra.write_text('unexpected')
+            with self.assertRaises(ValueError):
+                stage.verify_candidate(directory, SOURCE, receipt['archive_sha256'])
+            extra.unlink()
+            checksum.write_text(f"{receipt['archive_sha256']}  other.tar.gz\n")
+            with self.assertRaises(ValueError):
+                stage.verify_candidate(directory, SOURCE, receipt['archive_sha256'])
+
+    def test_unsigned_publisher_candidate_rejects_links(self):
+        stream, receipt = candidate()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'candidate'
+            directory.mkdir()
+            backing = Path(tmp) / 'other-archive'
+            backing.write_bytes(stream.getvalue())
+            (directory / stage.ARCHIVE).symlink_to(backing)
+            (directory / (stage.ARCHIVE + '.sha256')).write_text(
+                f"{receipt['archive_sha256']}  {stage.ARCHIVE}\n"
+            )
+            with self.assertRaises(OSError):
+                stage.verify_candidate(directory, SOURCE, receipt['archive_sha256'])
 
     def test_production_index_without_isolation(self):
         stream, receipt = candidate({'index.html': b'<head></head>'})

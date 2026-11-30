@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tarfile
 
 ROOT = Path('/var/lib/rcat-radio-listener-stage')
 COMPONENT = 'radio-listener-static-stage'
+ARCHIVE = 'rrn-stage-listener-dist.tar.gz'
 CSP = b'''<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">'''
 MAX_BYTES = 64 * 1024 * 1024
 REQUIRED = {
@@ -93,6 +95,37 @@ def verify_archive(stream, receipt):
     return digest.hexdigest()
 
 
+def candidate_open(path):
+    # The runner's downloaded candidate is not a root-approved Host receipt.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    stream = os.fdopen(fd, 'rb')
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        stream.close()
+        raise ValueError('Unsafe candidate file type')
+    return stream
+
+
+def verify_candidate(directory, source_sha, archive_sha256):
+    """Check unsigned publisher input/output bytes; never grant operator approval."""
+    if not re.fullmatch(r'[0-9a-f]{40}', source_sha) or not re.fullmatch(
+        r'[0-9a-f]{64}', archive_sha256
+    ):
+        raise ValueError('Expected exact Stage source SHA and archive SHA-256')
+    if not stat.S_ISDIR(directory.lstat().st_mode) or set(
+        path.name for path in directory.iterdir()
+    ) != {ARCHIVE, ARCHIVE + '.sha256'}:
+        raise ValueError('Candidate must contain exactly the Stage archive and checksum')
+    with candidate_open(directory / (ARCHIVE + '.sha256')) as stream:
+        expected = f'{archive_sha256}  {ARCHIVE}\n'.encode()
+        if stream.read(len(expected) + 1) != expected:
+            raise ValueError('Candidate checksum sidecar mismatch')
+    with candidate_open(directory / ARCHIVE) as stream:
+        return verify_archive(stream, {
+            'source_sha': source_sha, 'archive_sha256': archive_sha256
+        })
+
+
 def protected_directory(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
@@ -130,6 +163,13 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        if len(sys.argv) == 1:
+            main()
+        elif len(sys.argv) == 5 and sys.argv[1] == '--check-unsigned-candidate':
+            verify_candidate(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+            print('RADIO_STAGE_CANDIDATE_STRUCTURE_AND_EXACT_DIGEST=PASS')
+            print('SIGNATURE_OR_OPERATOR_APPROVAL_VERIFIED=false')
+        else:
+            raise ValueError('Usage: rrn-stage-listener-admission.py [--check-unsigned-candidate DIR SOURCE_SHA SHA256]')
     except (ValueError, OSError, tarfile.TarError, EOFError) as error:
         raise SystemExit(f'BLOCKED: {error}')
