@@ -1,0 +1,133 @@
+// CI-only smoke against the compiled isolated listener; no dependency or station calls.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const chromeBin = process.argv[2];
+assert.ok(chromeBin, 'Pass the existing CI Chromium/Chrome executable');
+const origin = 'http://127.0.0.1:4174';
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function waitFor(get, label) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const result = await get();
+    if (result) return result;
+    await sleep(100);
+  }
+  throw new Error('Timed out: ' + label);
+}
+
+const profile = await mkdtemp(join(tmpdir(), 'rrn-stage-chrome-'));
+const chrome = spawn(chromeBin, [
+  '--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run',
+  '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-proxy-server',
+  '--host-resolver-rules=EXCLUDE 127.0.0.1, MAP * ~NOTFOUND',
+  '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+  '--user-data-dir=' + profile, 'about:blank',
+], { stdio: 'ignore' });
+let spawnError;
+chrome.on('error', error => { spawnError = error; });
+let ws;
+try {
+  const port = await waitFor(async () => {
+    if (spawnError || chrome.exitCode !== null) throw spawnError ?? new Error('Chromium exited at startup');
+    return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0];
+  }, 'isolated Chrome debugger');
+  assert.match(port, /^\d+$/);
+  const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+  const page = pages.find(target => target.type === 'page');
+  assert.ok(page?.webSocketDebuggerUrl, 'No browser test page');
+  const debuggerUrl = new URL(page.webSocketDebuggerUrl);
+  assert.equal(debuggerUrl.origin, 'ws://127.0.0.1:' + port);
+  ws = new WebSocket(debuggerUrl);
+  await once(ws, 'open');
+
+  let nextId = 0;
+  const pending = new Map();
+  const failures = [];
+  const actualPaths = new Set();
+  function call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('DevTools timeout: ' + method));
+      }, 10000);
+      pending.set(id, message => {
+        clearTimeout(timer);
+        if (message.error) reject(new Error(method + ': ' + message.error.message));
+        else resolve(message.result);
+      });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  ws.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    if (message.id) {
+      pending.get(message.id)?.(message);
+      pending.delete(message.id);
+    } else if (message.method === 'Fetch.requestPaused') {
+      const { request, requestId } = message.params;
+      const url = new URL(request.url);
+      const allowed = url.origin === origin && request.method === 'GET' &&
+        (url.pathname === '/' || /^\/(assets|images|fonts)\/[A-Za-z0-9_.-]+$/.test(url.pathname));
+      if (allowed) actualPaths.add(url.pathname);
+      else failures.push('Unexpected browser request: ' + request.url);
+      void call(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+        allowed ? { requestId } : { requestId, errorReason: 'BlockedByClient' })
+        .catch(error => failures.push(error.message));
+    } else if (message.method === 'Runtime.exceptionThrown') {
+      failures.push('Browser exception: ' + message.params.exceptionDetails.text);
+    } else if (message.method === 'Log.entryAdded' && message.params.entry.source === 'security') {
+      failures.push('Browser security violation: ' + message.params.entry.text);
+    }
+  });
+
+  async function evaluate(expression) {
+    const result = await call('Runtime.evaluate', { expression, returnByValue: true });
+    assert.ok(!result.exceptionDetails, 'DOM check threw in the browser');
+    return result.result.value;
+  }
+
+  await call('Runtime.enable');
+  await call('Log.enable');
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  const navigation = await call('Page.navigate', { url: origin + '/' });
+  assert.ok(!navigation.errorText, navigation.errorText);
+  await waitFor(async () => {
+    try {
+      return await evaluate("!!document.querySelector('#stage-disabled')");
+    } catch (error) {
+      // The about:blank execution context may be replaced during navigation.
+      if (/execution context|cannot find context/i.test(error.message)) return false;
+      throw error;
+    }
+  }, 'compiled Stage UI');
+  assert.equal(await evaluate("document.querySelectorAll('audio,video').length"), 0);
+  assert.equal(await evaluate("document.querySelector('.play-button')?.disabled"), true);
+  const links = await evaluate("Array.from(document.querySelectorAll('a[href]'), a => a.getAttribute('href'))");
+  assert.ok(links.length > 0 && links.every(link => link.startsWith('#')), 'Non-local link: ' + JSON.stringify(links));
+  assert.equal(await evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('button')).find(
+      element => element.textContent.trim() === 'ตารางรายการ'
+    );
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`), true, 'Schedule button not available');
+  await waitFor(() => evaluate("!!document.querySelector('dialog[open]')"), 'Stage schedule dialog');
+  await sleep(500);
+  assert.deepEqual(failures, [], 'Browser requests/errors violate Stage isolation');
+  assert.ok([...actualPaths].some(path => /^\/assets\/.+\.js$/.test(path)), 'No compiled JS was loaded');
+  assert.ok([...actualPaths].some(path => /^\/assets\/.+\.css$/.test(path)), 'No compiled CSS was loaded');
+  console.log('PASS: compiled Stage browser renders, play disabled, no audio, links local, schedule opens; only loopback static requests');
+} finally {
+  ws?.close();
+  if (!spawnError && chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill();
+    await once(chrome, 'exit');
+  }
+  await rm(profile, { recursive: true, force: true });
+}

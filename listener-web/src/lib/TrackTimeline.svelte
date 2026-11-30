@@ -8,7 +8,7 @@
   type Slot = 'previous' | 'current' | 'next';
 
   // Optional PUBLIC read-only endpoint. No token, cookies or private LibreTime URL.
-  const configuredUrl = (import.meta.env.VITE_LIBRETIME_LIVE_INFO_URL ?? '').trim();
+  const configuredUrl = import.meta.env.VITE_RCAT_LISTENER_STAGE === '1' ? '' : (import.meta.env.VITE_LIBRETIME_LIVE_INFO_URL ?? '').trim();
   const slots: { key: Slot; label: string; index: string }[] = [
     { key: 'previous', label: 'เล่นไปแล้ว', index: '01' },
     { key: 'current', label: 'กำลังเล่น', index: '02' },
