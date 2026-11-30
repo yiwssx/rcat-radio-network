@@ -2,6 +2,19 @@ name: Manual signed Radio source candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate_kind:
+        description: Choose one candidate only (never deploys)
+        type: choice
+        required: true
+        default: source_vendor
+        options:
+          - source_vendor
+          - listener_stage
+      reviewed_source_sha:
+        description: Required exact reviewed main SHA for listener_stage only
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -9,7 +22,7 @@ permissions:
 jobs:
   source-candidate:
     name: Sign reviewed Radio source (not deployed vendor images)
-    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx'
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && inputs.candidate_kind == 'source_vendor'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -70,3 +83,135 @@ jobs:
             release/vendor-image-set-${{ github.sha }}.json.sha256
           if-no-files-found: error
           retention-days: 14
+
+  listener-stage-build:
+    name: Build and smoke-test isolated Radio Stage (no signing permissions)
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && inputs.candidate_kind == 'listener_stage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      archive_sha256: ${{ steps.candidate.outputs.archive_sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require owner-selected exact reviewed main SHA and clean public source
+        shell: bash
+        env:
+          REVIEWED_SOURCE_SHA: ${{ inputs.reviewed_source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$REVIEWED_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          if git ls-files | grep -Ei '(^|/)(\.env$|.*\.pem$|.*\.key$|.*\.p12$|secrets?/|credentials?/)' >/dev/null; then
+            echo 'Tracked secret-like path; Stage release refused' >&2
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and test exact isolated Stage listener
+        id: candidate
+        working-directory: listener-web
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ../scripts -p test_rrn_stage_listener_admission.py
+          bash scripts/prepare-static-release.sh --stage
+          python3 -I -m http.server 4174 --bind 127.0.0.1 --directory dist > /tmp/rrn-stage-preview.log 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for attempt in $(seq 1 25); do
+            if curl --fail --silent http://127.0.0.1:4174/rcat-stage-profile.json -o /tmp/rrn-stage-profile.json; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          [[ "$ready" == 1 ]] || { cat /tmp/rrn-stage-preview.log; exit 1; }
+          node -e 'const p=require("/tmp/rrn-stage-profile.json"); if(p.component!=="radio-listener-static-stage" || p.schema!==1 || p.source_sha!==process.env.GITHUB_SHA) process.exit(1)'
+          chrome_bin="$(command -v google-chrome || command -v chromium)"
+          node scripts/test-stage-browser.mjs "$chrome_bin"
+          archive_sha256="$(sha256sum artifacts/rrn-stage-listener-dist.tar.gz | cut -d' ' -f1)"
+          PYTHONDONTWRITEBYTECODE=1 python3 ../scripts/rrn-stage-listener-admission.py --check-unsigned-candidate artifacts "$GITHUB_SHA" "$archive_sha256"
+          # Ensure the browser-tested tree is the actual archived tree, not a replacement.
+          tar --compare --gzip --file=artifacts/rrn-stage-listener-dist.tar.gz --directory=dist
+          printf 'archive_sha256=%s\n' "$archive_sha256" >> "$GITHUB_OUTPUT"
+      - name: Retain exactly one Stage candidate (not signed until signer succeeds)
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: radio-listener-stage-${{ github.sha }}
+          path: |
+            listener-web/artifacts/rrn-stage-listener-dist.tar.gz
+            listener-web/artifacts/rrn-stage-listener-dist.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  listener-stage-sign:
+    name: Attest exact reviewed Stage archive (never deploys)
+    needs: listener-stage-build
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && inputs.candidate_kind == 'listener_stage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Identical permission set to the existing source/vendor signer; no npm/build here.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require exact owner-selected SHA and same-run artifact binding
+        shell: bash
+        env:
+          REVIEWED_SOURCE_SHA: ${{ inputs.reviewed_source_sha }}
+          ARTIFACT_ID: ${{ needs.listener-stage-build.outputs.artifact_id }}
+          ARCHIVE_SHA256: ${{ needs.listener-stage-build.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$REVIEWED_SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+      - name: Download that immutable artifact from this workflow run only
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.listener-stage-build.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/radio-stage-candidate
+      - name: Independently recheck downloaded Stage archive and fixed two-file layout
+        shell: bash
+        env:
+          ARCHIVE_SHA256: ${{ needs.listener-stage-build.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/rrn-stage-listener-admission.py --check-unsigned-candidate "$RUNNER_TEMP/radio-stage-candidate" "$GITHUB_SHA" "$ARCHIVE_SHA256"
+      - name: Sign exact downloaded Stage archive bytes with GitHub artifact attestation
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/radio-stage-candidate/rrn-stage-listener-dist.tar.gz
+      - name: Record exact Stage subject for separate consumer verification
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ needs.listener-stage-build.outputs.artifact_id }}
+          ARCHIVE_SHA256: ${{ needs.listener-stage-build.outputs.archive_sha256 }}
+        run: |
+          {
+            echo "### Radio static Listener Stage candidate"
+            echo "- Source SHA: \`${GITHUB_SHA}\`"
+            echo "- Same-run artifact ID: \`${ARTIFACT_ID}\`"
+            echo "- Attested archive SHA-256: \`${ARCHIVE_SHA256}\`"
+            echo "- Consumer must independently verify the signature and exact subject/source/workflow before admission"
+            echo "- **Not deployed:** no Host, live station, credentials, or production changes"
+          } >> "$GITHUB_STEP_SUMMARY"
