@@ -13,9 +13,13 @@
   const selectedShows = $derived(shows.filter(show => showDate(show) === selectedDate));
 
   onMount(() => {
+    dialog.showModal();
+    if (import.meta.env.VITE_RCAT_LISTENER_STAGE === '1') {
+      feedState = 'error';
+      return () => { if (dialog.open) dialog.close(); };
+    }
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
-    dialog.showModal();
     void (async () => {
       try {
         const response = await fetch('/radio-schedule.json', {
