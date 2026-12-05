@@ -1,5 +1,6 @@
 """No root, systemd, network or real Host access; exercise protected transaction logic."""
 import hashlib
+from datetime import datetime, timezone
 import io
 import importlib.util
 import json
@@ -121,6 +122,96 @@ class AdapterTests(unittest.TestCase):
     def poll(self):
         with self.a.lock():
             return self.a.poll_activation()
+
+    def make_verified_custody(self, receipt):
+        # Synthetic producer evidence only; no real signature, Host or token.
+        intake = self.root / 'intake'
+        policy_dir = self.root / 'policy'
+        intake.mkdir(mode=0o700)
+        policy_dir.mkdir(mode=0o700)
+        policy = policy_dir / 'l3-intake.json'
+        pin = {'source': receipt['source_sha'], 'run_id': 123, 'artifact_id': 456,
+               'wrapper_digest': 'sha256:' + 'b'*64,
+               'subject_digest': 'sha256:' + receipt['archive_sha256'], 'event': 'push'}
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        value = {'kind': 'rcat.stage.l3.intake.v1', 'enabled': True,
+                 'issued_at': stamp(self.now-10), 'expires_at': stamp(self.now+600),
+                 'pending': {'radio': pin}}
+        policy.write_bytes(adapter.json_bytes(value))
+        policy.chmod(0o600)
+        fingerprint = hashlib.sha256(json.dumps(pin, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=True, allow_nan=False).encode('ascii')).hexdigest()
+        custody = intake / ('radio-' + fingerprint)
+        custody.mkdir(mode=0o700)
+        archive = self.root / 'inbox' / (receipt['archive_sha256'] + '.tar.gz')
+        bundle = b'synthetic producer-verified bundle'
+        evidence = {'kind': 'rcat.stage.l3.custody.v1', 'target': 'radio',
+                    'pins_digest': 'sha256:' + fingerprint, 'source': pin['source'],
+                    'run_id': pin['run_id'], 'artifact_id': pin['artifact_id'],
+                    'subject_digest': pin['subject_digest'],
+                    'bundle_digest': 'sha256:' + hashlib.sha256(bundle).hexdigest(),
+                    'deployment_executed': False}
+        for name, raw in ((adapter.admission.ARCHIVE, archive.read_bytes()),
+                          ('bundle.jsonl', bundle), ('receipt.json', adapter.json_bytes(evidence))):
+            p = custody / name
+            p.write_bytes(raw)
+            p.chmod(0o600)
+        archive.unlink()
+        self.addCleanup(patch.stopall)
+        patch.object(adapter, 'INTAKE_POLICY', policy).start()
+        patch.object(adapter, 'INTAKE_ROOT', intake).start()
+        real_check = adapter.check_dir
+        # The fixture is under world-writable /tmp, unlike actual root custody.
+        def test_check(path, owner, mode=None):
+            if path == self.root or self.root in path.parents:
+                return real_check(path, owner, mode)
+        patch.object(adapter, 'check_dir', side_effect=test_check).start()
+        return custody, policy
+
+    def poll_custody(self):
+        with self.a.lock():
+            return self.a.poll_activation(from_custody=True)
+
+    def test_verified_custody_bridge_activates_only_authorized_release(self):
+        old = self.first()
+        new = self.admit(True)
+        self.make_verified_custody(new)
+        # Existing manual approval remains unrelated to new custody.
+        self.put('approval.json', adapter.json_bytes(old))
+        self.assertEqual(self.poll_custody()['status'], 'no_pending_activation')
+        q = self.auth(new, 2, current=old['archive_sha256'])
+        result = self.poll_custody()
+        self.assertEqual(result['archive_sha256'], new['archive_sha256'])
+        self.assertEqual(self.runtime.starts, 1)
+        self.assertEqual(self.a.read_json(self.root / 'approval.json'), old)
+        self.assertEqual(self.a.read_json(self.root / 'receipts' / (new['archive_sha256']+'.json'))['verification'],
+                         adapter.CUSTODY_VERIFICATION)
+        self.assertEqual(self.verify()['source_sha'], new['source_sha'])
+        self.assertTrue((self.root / 'transactions' / q['request_id']).exists())
+        self.assertEqual(self.poll_custody()['status'], 'no_pending_activation')
+
+    def test_verified_custody_bridge_refuses_tamper_and_expired_transaction(self):
+        old = self.first()
+        new = self.admit(True)
+        custody, _ = self.make_verified_custody(new)
+        q = self.auth(new, 2, current=old['archive_sha256'], not_after=self.now-1)
+        self.assertEqual(self.poll_custody()['status'], 'expired_activation')
+        q = self.auth(new, 3, current=old['archive_sha256'])
+        (custody / 'bundle.jsonl').write_bytes(b'changed')
+        with self.assertRaisesRegex(adapter.Refused, 'custody receipt differs'):
+            self.poll_custody()
+        self.assertFalse((self.root / 'transactions' / q['request_id']).exists())
+        self.assertEqual(self.a.pointer('current'), old['archive_sha256'])
+
+    def test_verified_custody_bridge_waits_without_consuming_request(self):
+        old = self.first()
+        new = self.admit(True)
+        custody, _ = self.make_verified_custody(new)
+        custody.rename(custody.with_name('not-yet-present'))
+        q = self.auth(new, 2, current=old['archive_sha256'])
+        self.assertEqual(self.poll_custody()['status'], 'waiting_verified_custody')
+        self.assertFalse((self.root / 'transactions' / q['request_id']).exists())
+        self.assertEqual(self.a.pointer('current'), old['archive_sha256'])
 
     def test_poll_only_existing_authorized_activation(self):
         self.assertEqual(self.poll()['status'], 'no_pending_activation')
