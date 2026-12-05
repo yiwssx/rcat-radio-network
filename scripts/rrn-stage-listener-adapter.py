@@ -487,6 +487,36 @@ class StageAdapter:
         return {'status': 'healthy', 'source_sha': receipt['source_sha'], 'archive_sha256': j['to'],
                 'previous_archive_sha256': next_previous, 'operation': operation}
 
+    def poll_activation(self):
+        """Use only the existing root-authorized transaction; never mint one."""
+        self.target()
+        current, previous, journal = self.state()
+        require(journal is None or journal['status'] == 'healthy',
+                'Unresolved Stage transaction; explicit recovery required')
+        try:
+            q = self.read_json(self.root / 'transaction.json')
+        except FileNotFoundError:
+            return {'status': 'no_pending_activation', 'operation': 'poll'}
+        require(isinstance(q, dict) and set(q) == REQUEST_KEYS
+                and type(q['schema']) is int and q['schema'] == 1
+                and q['component'] == COMPONENT and q['machine_id'] == self.runtime.host_id()
+                and q['operation'] in ('activate', 'rollback')
+                and matches(NONCE, q['request_id']) and matches(SHA, q['source_sha'])
+                and matches(DIGEST, q['archive_sha256']) and type(q['not_after']) is int,
+                'Invalid Stage transaction')
+        consumed_path = self.root / 'transactions' / q['request_id']
+        if os.path.lexists(consumed_path):
+            require(self.read_json(consumed_path) == q and journal is not None
+                    and journal['request_id'] == q['request_id'],
+                    'Stage transaction replay refused')
+            return {'status': 'no_pending_activation', 'operation': 'poll'}
+        if q['operation'] == 'rollback':
+            # Automatic polling must never execute an explicit recovery action.
+            return {'status': 'manual_rollback_pending', 'operation': 'poll'}
+        if q['not_after'] < int(self.now()):
+            return {'status': 'expired_activation', 'operation': 'poll'}
+        return self.apply('activate')
+
     def verify(self):
         self.target()
         current, previous, j = self.state()
@@ -510,7 +540,7 @@ def protected_source():
 
 def main():
     require(os.geteuid() == 0, 'Local root operator only')
-    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback'),
+    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback', '--poll-activation'),
             'Only fixed local Stage actions are accepted')
     protected_source()
     load_admission()
@@ -521,6 +551,8 @@ def main():
             q, *_ = adapter.preflight()
             result = {'status': 'ready', 'source_sha': q['source_sha'], 'archive_sha256': q['archive_sha256'],
                       'operation': 'preflight'}
+        elif action == 'poll-activation':
+            result = adapter.poll_activation()
         elif action == 'verify':
             result = adapter.verify()
         else:

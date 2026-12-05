@@ -118,6 +118,38 @@ class AdapterTests(unittest.TestCase):
         self.run_action('activate')
         return r
 
+    def poll(self):
+        with self.a.lock():
+            return self.a.poll_activation()
+
+    def test_poll_only_existing_authorized_activation(self):
+        self.assertEqual(self.poll()['status'], 'no_pending_activation')
+        old = self.admit()
+        self.auth(old, 1)
+        self.assertEqual(self.poll()['status'], 'healthy')
+        self.assertEqual(self.poll()['status'], 'no_pending_activation')
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'])
+        self.assertEqual(self.poll()['archive_sha256'], new['archive_sha256'])
+        self.assertEqual(self.poll()['status'], 'no_pending_activation')
+        self.assertEqual(self.runtime.starts, 1)
+
+    def test_poll_never_executes_expired_or_rollback_transaction(self):
+        old = self.first()
+        new = self.admit(True)
+        self.auth(new, 2, current=old['archive_sha256'], not_after=self.now-1)
+        self.assertEqual(self.poll()['status'], 'expired_activation')
+        self.auth(old, 3, 'rollback', old['archive_sha256'])
+        self.assertEqual(self.poll()['status'], 'manual_rollback_pending')
+        self.assertEqual(self.a.pointer('current'), old['archive_sha256'])
+        self.assertFalse((self.root / 'transactions' / f'{3:032x}').exists())
+
+    def test_poll_refuses_consumed_request_change(self):
+        old = self.first()
+        self.auth(old, 1, current=old['archive_sha256'])
+        with self.assertRaises(adapter.Refused):
+            self.poll()
+
     def test_initial_activation_and_replay(self):
         r = self.admit()
         q = self.auth(r, 1)
