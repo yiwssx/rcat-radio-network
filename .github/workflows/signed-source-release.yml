@@ -1,6 +1,10 @@
-name: Manual signed Radio source candidate
+name: Signed Radio source candidate
 
 on:
+  # No release from adapter/docs changes; owner must explicitly enable push.
+  push:
+    branches: [main]
+    paths: ['listener-web/**']
   workflow_dispatch:
     inputs:
       candidate_kind:
@@ -22,7 +26,7 @@ permissions:
 jobs:
   source-candidate:
     name: Sign reviewed Radio source (not deployed vendor images)
-    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && inputs.candidate_kind == 'source_vendor'
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.event_name == 'workflow_dispatch' && inputs.candidate_kind == 'source_vendor'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -86,7 +90,7 @@ jobs:
 
   listener-stage-build:
     name: Build and smoke-test isolated Radio Stage (no signing permissions)
-    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && inputs.candidate_kind == 'listener_stage'
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && github.actor_id == '48784420' && ((github.event_name == 'workflow_dispatch' && inputs.candidate_kind == 'listener_stage') || (github.event_name == 'push' && vars.RCAT_RADIO_AUTO_RELEASE == 'true' && github.event.forced == false && github.event.deleted == false))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -98,16 +102,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Require owner-selected exact reviewed main SHA and clean public source
         shell: bash
         env:
-          REVIEWED_SOURCE_SHA: ${{ inputs.reviewed_source_sha }}
+          REVIEWED_SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.reviewed_source_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           [[ "$REVIEWED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$REVIEWED_SOURCE_SHA" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
+          # A paths filter is existential: reject mixed-scope pushes before signing.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]]
+            git merge-base --is-ancestor "$PUSH_BEFORE" "$GITHUB_SHA"
+            delta="$(mktemp)"
+            trap 'rm -f "$delta"' EXIT
+            git diff --no-renames --name-only -z "$PUSH_BEFORE" "$GITHUB_SHA" > "$delta"
+            test -s "$delta"
+            while IFS= read -r -d '' path; do
+              [[ "$path" == listener-web/* ]] || { echo 'Mixed-scope push; automatic publication refused' >&2; exit 1; }
+            done < "$delta"
+          fi
           if git ls-files | grep -Ei '(^|/)(\.env$|.*\.pem$|.*\.key$|.*\.p12$|secrets?/|credentials?/)' >/dev/null; then
             echo 'Tracked secret-like path; Stage release refused' >&2
             exit 1
@@ -157,7 +175,7 @@ jobs:
   listener-stage-sign:
     name: Attest exact reviewed Stage archive (never deploys)
     needs: listener-stage-build
-    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && inputs.candidate_kind == 'listener_stage'
+    if: github.ref == 'refs/heads/main' && github.actor == 'yiwssx' && github.triggering_actor == 'yiwssx' && github.actor_id == '48784420' && ((github.event_name == 'workflow_dispatch' && inputs.candidate_kind == 'listener_stage') || (github.event_name == 'push' && vars.RCAT_RADIO_AUTO_RELEASE == 'true' && github.event.forced == false && github.event.deleted == false))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Identical permission set to the existing source/vendor signer; no npm/build here.
@@ -173,7 +191,7 @@ jobs:
       - name: Require exact owner-selected SHA and same-run artifact binding
         shell: bash
         env:
-          REVIEWED_SOURCE_SHA: ${{ inputs.reviewed_source_sha }}
+          REVIEWED_SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.reviewed_source_sha }}
           ARTIFACT_ID: ${{ needs.listener-stage-build.outputs.artifact_id }}
           ARCHIVE_SHA256: ${{ needs.listener-stage-build.outputs.archive_sha256 }}
         run: |
