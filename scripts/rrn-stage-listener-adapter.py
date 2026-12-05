@@ -8,6 +8,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import io
@@ -30,6 +31,9 @@ COMPONENT = 'radio-listener-static-stage'
 admission = None
 UNIT = 'rcat-radio-listener-stage.service'
 PORT = 18600
+INTAKE_ROOT = Path('/var/lib/rcat-stage-intake')
+INTAKE_POLICY = Path('/etc/rcat-stage-exec/l3-intake.json')
+CUSTODY_VERIFICATION = 'protected-verified-signed-stage-custody'
 EXPECTED_ARGV = '/usr/bin/python3 -I -m http.server 18600 --bind 127.0.0.1 --directory /var/lib/rcat-radio-listener-stage/current'
 TEMPLATE = HERE.parent / 'config/staging/rcat-radio-listener-stage.service.example'
 UNIT_PATH = Path('/etc/systemd/system') / UNIT
@@ -345,10 +349,94 @@ class StageAdapter:
                     'Unresolved Stage journal and pointer drift')
         return current, previous, j
 
-    def receipt(self, path, digest, source=None):
-        receipt = admission.validate_receipt(self.read(path))
+    def receipt(self, path, digest, source=None, *, allow_custody=False):
+        raw = self.read(path)
+        receipt = admission.unique_json(raw)
+        if allow_custody and isinstance(receipt, dict) and receipt.get('verification') == CUSTODY_VERIFICATION:
+            # Validate the identical native schema without claiming manual verification.
+            admission.validate_receipt(json_bytes(dict(receipt, verification='operator-verified-signed-stage-artifact')))
+        else:
+            receipt = admission.validate_receipt(raw)
         require(receipt['archive_sha256'] == digest and (source is None or receipt['source_sha'] == source),
                 'Stage receipt identity mismatch')
+        return receipt
+
+    def custody_receipt(self, q):
+        """Consume only matching, independently verified root-local intake evidence.
+
+        No discovery, token minting, new transaction or inferred authorization.
+        A missing not-yet-fetched candidate is a normal waiting state.
+        """
+        for path in (INTAKE_POLICY.parent, INTAKE_ROOT):
+            for parent in (path, *path.parents):
+                check_dir(parent, self.owner)
+            check_dir(path, self.owner, 0o700)
+        raw = self.read(INTAKE_POLICY, 8192)
+        policy = admission.unique_json(raw)
+        require(type(policy) is dict and set(policy) == {
+            'kind', 'enabled', 'issued_at', 'expires_at', 'pending'
+        } and policy['kind'] == 'rcat.stage.l3.intake.v1'
+                and type(policy['enabled']) is bool and type(policy['pending']) is dict,
+                'Invalid protected intake policy')
+        if not policy['enabled']:
+            return None
+        def utc(value):
+            require(isinstance(value, str) and re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value),
+                'Invalid intake policy timestamp')
+            return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp()
+        start, end = utc(policy['issued_at']), utc(policy['expires_at'])
+        now = self.now()
+        if now >= end:
+            return None
+        require(start <= now < end <= start + 30*86400, 'Invalid intake policy window')
+        pin = policy['pending'].get('radio')
+        if pin is None:
+            return None
+        keys = {'source', 'run_id', 'artifact_id', 'wrapper_digest', 'subject_digest'}
+        require(type(pin) is dict and set(pin) in (keys, keys | {'event'})
+                and pin.get('event', 'workflow_dispatch') in ('workflow_dispatch', 'push')
+                and matches(SHA, pin['source'])
+                and all(type(pin[k]) is int and pin[k] > 0 for k in ('run_id', 'artifact_id'))
+                and all(isinstance(pin[k], str) and pin[k].startswith('sha256:')
+                        and matches(DIGEST, pin[k][7:]) for k in ('wrapper_digest', 'subject_digest')),
+                'Invalid Radio intake pins')
+        require(pin['source'] == q['source_sha']
+                and pin['subject_digest'] == 'sha256:' + q['archive_sha256'],
+                'Radio intake does not match authorized transaction')
+        fingerprint = hashlib.sha256(json.dumps(pin, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=True, allow_nan=False).encode('ascii')).hexdigest()
+        custody = INTAKE_ROOT / ('radio-' + fingerprint)
+        if not os.path.lexists(custody):
+            return None
+        check_dir(custody, self.owner, 0o700)
+        require(set(p.name for p in custody.iterdir()) == {
+            admission.ARCHIVE, 'bundle.jsonl', 'receipt.json'
+        }, 'Unexpected Radio custody layout')
+        evidence = self.read_json(custody / 'receipt.json')
+        bundle = self.read(custody / 'bundle.jsonl', 1024*1024)
+        require(bool(bundle) and evidence == {
+            'kind': 'rcat.stage.l3.custody.v1', 'target': 'radio',
+            'pins_digest': 'sha256:' + fingerprint, 'source': pin['source'],
+            'run_id': pin['run_id'], 'artifact_id': pin['artifact_id'],
+            'subject_digest': pin['subject_digest'],
+            'bundle_digest': 'sha256:' + hashlib.sha256(bundle).hexdigest(),
+            'deployment_executed': False,
+        }, 'Radio verified custody receipt differs')
+        data = self.read(custody / admission.ARCHIVE, admission.MAX_BYTES)
+        receipt = {'schema': 1, 'component': COMPONENT, 'source_sha': q['source_sha'],
+                   'archive_sha256': q['archive_sha256'], 'verification': CUSTODY_VERIFICATION}
+        admission.verify_archive(io.BytesIO(data), receipt)
+        require(self.read(INTAKE_POLICY, 8192) == raw and self.now() < end
+                and int(self.now()) <= q['not_after'], 'Radio authority changed or expired')
+        # Under the existing native lock, retain exact immutable signed archive.
+        # A failed or interrupted copy cannot authorize an action.
+        destination = self.root / 'inbox' / (q['archive_sha256'] + '.tar.gz')
+        if os.path.lexists(destination):
+            require(self.read(destination, admission.MAX_BYTES) == data,
+                    'Existing Radio inbox differs from verified custody')
+        else:
+            write_new(destination, data)
         return receipt
 
     def candidate(self, receipt):
@@ -388,7 +476,7 @@ class StageAdapter:
         require(actual == set(files), 'Installed Stage tree incomplete')
 
     def known(self, digest):
-        receipt = self.receipt(self.root / 'receipts' / (digest + '.json'), digest)
+        receipt = self.receipt(self.root / 'receipts' / (digest + '.json'), digest, allow_custody=True)
         files = self.candidate(receipt)
         self.check_tree(digest, files)
         return receipt, files
@@ -434,7 +522,7 @@ class StageAdapter:
         require(not os.path.lexists(self.root / 'transactions' / q['request_id']), 'Stage transaction replay refused')
         return q
 
-    def preflight(self, operation=None):
+    def preflight(self, operation=None, *, custody_receipt=None):
         machine = self.target()
         current, previous, j = self.state()
         q = self.request(machine, current, previous, j, operation)
@@ -446,7 +534,14 @@ class StageAdapter:
             if current is not None:
                 _, baseline = self.known(current)
                 self.runtime.health(self.manifest(baseline))
-            receipt = self.receipt(self.root / 'approval.json', q['archive_sha256'], q['source_sha'])
+            if custody_receipt is None:
+                receipt = self.receipt(self.root / 'approval.json', q['archive_sha256'], q['source_sha'])
+            else:
+                require(custody_receipt['source_sha'] == q['source_sha']
+                        and custody_receipt['archive_sha256'] == q['archive_sha256']
+                        and custody_receipt['verification'] == CUSTODY_VERIFICATION,
+                        'Verified custody transaction mismatch')
+                receipt = custody_receipt
             files = self.candidate(receipt)
             next_previous = current
         else:
@@ -462,8 +557,9 @@ class StageAdapter:
             require(receipt['source_sha'] == q['source_sha'], 'Rollback source identity mismatch')
         return q, current, previous, next_previous, receipt, files, active
 
-    def apply(self, operation):
-        q, current, previous, next_previous, receipt, files, active = self.preflight(operation)
+    def apply(self, operation, *, custody_receipt=None):
+        q, current, previous, next_previous, receipt, files, active = self.preflight(
+            operation, custody_receipt=custody_receipt)
         require(int(self.now()) <= q['not_after'], 'Stage transaction expired during preflight')
         # O_EXCL consumes only the root-local request before any release/runtime write.
         write_new(self.root / 'transactions' / q['request_id'], json_bytes(q))
@@ -487,7 +583,7 @@ class StageAdapter:
         return {'status': 'healthy', 'source_sha': receipt['source_sha'], 'archive_sha256': j['to'],
                 'previous_archive_sha256': next_previous, 'operation': operation}
 
-    def poll_activation(self):
+    def poll_activation(self, *, from_custody=False):
         """Use only the existing root-authorized transaction; never mint one."""
         self.target()
         current, previous, journal = self.state()
@@ -515,6 +611,13 @@ class StageAdapter:
             return {'status': 'manual_rollback_pending', 'operation': 'poll'}
         if q['not_after'] < int(self.now()):
             return {'status': 'expired_activation', 'operation': 'poll'}
+        if from_custody:
+            q = self.request(self.runtime.host_id(), current, previous, journal, 'activate')
+            require(q['archive_sha256'] != current, 'Refuse same-release activation')
+            receipt = self.custody_receipt(q)
+            if receipt is None:
+                return {'status': 'waiting_verified_custody', 'operation': 'poll'}
+            return self.apply('activate', custody_receipt=receipt)
         return self.apply('activate')
 
     def verify(self):
@@ -540,7 +643,7 @@ def protected_source():
 
 def main():
     require(os.geteuid() == 0, 'Local root operator only')
-    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback', '--poll-activation'),
+    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback', '--poll-activation', '--poll-custody-activation'),
             'Only fixed local Stage actions are accepted')
     protected_source()
     load_admission()
@@ -551,8 +654,8 @@ def main():
             q, *_ = adapter.preflight()
             result = {'status': 'ready', 'source_sha': q['source_sha'], 'archive_sha256': q['archive_sha256'],
                       'operation': 'preflight'}
-        elif action == 'poll-activation':
-            result = adapter.poll_activation()
+        elif action in ('poll-activation', 'poll-custody-activation'):
+            result = adapter.poll_activation(from_custody=action == 'poll-custody-activation')
         elif action == 'verify':
             result = adapter.verify()
         else:
