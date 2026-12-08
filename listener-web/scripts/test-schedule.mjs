@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parsePublicSchedule, scheduleDays, showDate, showTime } from '../src/lib/public-schedule.js';
+import { loadPublicSchedule, parsePublicSchedule, scheduleDays, showDate, showTime } from '../src/lib/public-schedule.js';
 
 const now = Date.parse('2026-11-15T07:10:00+07:00');
 const feed = {
@@ -26,4 +26,41 @@ assert.equal(scheduleDays(now)[0].date, '2026-11-15');
 assert.equal(scheduleDays(now)[6].date, '2026-11-21');
 assert.equal(showDate(feed.shows[0]), '2026-11-15');
 assert.equal(showTime(feed.shows[0].starts_at), '08:00');
+// A fetch that never resolves must still settle the visible loading state.
+let signal;
+let late;
+const results = [];
+await new Promise(resolve => {
+  loadPublicSchedule(result => { results.push(result); resolve(); }, (_url, options) => {
+    signal = options.signal;
+    return new Promise(done => { late = done; });
+  }, 10);
+});
+assert.deepEqual(results, [null]);
+assert.equal(signal.aborted, true);
+late(new Response(JSON.stringify(feed), {headers: {'content-type': 'application/json'}}));
+await new Promise(resolve => setTimeout(resolve, 20));
+assert.deepEqual(results, [null], 'late response must not change timeout state');
+
+let cancelledSignal;
+let cancelledResponse;
+const cancelled = [];
+const dispose = loadPublicSchedule(result => cancelled.push(result), (_url, options) => {
+  cancelledSignal = options.signal;
+  return new Promise(resolve => { cancelledResponse = resolve; });
+}, 20);
+dispose();
+assert.equal(cancelledSignal.aborted, true);
+cancelledResponse(new Response('{}', {headers: {'content-type': 'application/json'}}));
+await new Promise(resolve => setTimeout(resolve, 40));
+assert.deepEqual(cancelled, [], 'closed dialog must never receive results');
+
+const current = Math.floor(Date.now()/1000);
+const fresh = {...feed, rcat_public_schedule: {...feed.rcat_public_schedule,
+  generated_at: current, expires_at: current + 60}};
+const success = await new Promise(resolve => loadPublicSchedule(resolve,
+  async () => new Response(JSON.stringify(fresh), {headers: {'content-type': 'application/json'}})));
+assert.equal(success?.shows[0].title, feed.shows[0].title);
+const failed = await new Promise(resolve => loadPublicSchedule(resolve, async () => { throw new Error('offline'); }));
+assert.equal(failed, null);
 console.log('RRN28_SCHEDULE_FRONTEND_TESTS=PASS');
