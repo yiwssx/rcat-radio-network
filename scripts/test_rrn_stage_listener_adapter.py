@@ -172,6 +172,55 @@ class AdapterTests(unittest.TestCase):
         with self.a.lock():
             return self.a.poll_activation(from_custody=True)
 
+    def test_bounded_custody_uses_native_transaction_without_replacing_manual_approval(self):
+        old=self.first()
+        new=self.admit(True)
+        custody,policy=self.make_verified_custody(new)
+        legacy=json.loads(policy.read_bytes())
+        pin=legacy["pending"]["radio"]
+        legacy["pending"]={}
+        policy.write_bytes(adapter.json_bytes(legacy))
+        companion=policy.with_name("l3-discovery-window.json")
+        comp={"kind":"rcat.stage.l3.bounded-pilot.v1",
+              "intake_policy_digest":"sha256:"+hashlib.sha256(policy.read_bytes()).hexdigest(),
+              "issued_at":legacy["issued_at"],"expires_at":legacy["expires_at"],
+              "pending":{"radio":{"baseline":old["source_sha"],"bridge":old["source_sha"]}}}
+        companion.write_bytes(adapter.json_bytes(comp))
+        companion.chmod(0o600)
+        authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
+        prefix="radio-bounded-"+old["source_sha"]
+        def write_custody(name,value):
+            path=custody.parent/name
+            path.write_bytes(adapter.json_bytes(value))
+            path.chmod(0o600)
+        native_auth={"kind":"rcat.radio.stage.bounded-activation.v1",
+              "machine_id":MACHINE,"request_id":"3"*32,"authority_digest":authority,
+              "baseline":old["source_sha"],"expected_current":old["archive_sha256"],
+              "expected_previous":None,"expected_journal_request_id":self.a.journal()["request_id"],
+              "issued_at":legacy["issued_at"],"expires_at":legacy["expires_at"]}
+        self.put("bounded-activation.json",adapter.json_bytes(native_auth))
+        original=(self.root/"transaction.json").read_bytes()
+        with patch.object(adapter,"BOUNDED_BASE",old["source_sha"]), \
+             patch.object(adapter,"BOUNDED_ARCHIVE",old["archive_sha256"]):
+            self.assertEqual(self.poll_custody()["status"],"waiting_verified_custody")
+            self.assertFalse((self.root/("bounded-activation-"+old["source_sha"]+".json")).exists())
+            write_custody(prefix+".attempt",{"authority_digest":authority,"source":new["source_sha"]})
+            write_custody(prefix+".resolved.json",{"kind":"rcat.stage.l3.bounded-custody.v1",
+                        "authority_digest":authority,"pins":pin,"deployment_executed":False})
+            # The ordinary existing cron call now uses the protected
+            # enrollment and verified custody, not a per-release manual plan.
+            result=self.poll_custody()
+            self.assertEqual(result["archive_sha256"],new["archive_sha256"])
+            self.assertEqual(self.verify()["source_sha"],new["source_sha"])
+            self.assertEqual(self.poll_custody()["status"],"no_pending_activation")
+            self.assertEqual((self.root/"transaction.json").read_bytes(),original)
+            self.assertEqual(self.a.journal()["request_id"],"3"*32)
+            self.assertEqual(self.runtime.starts,1)
+            # A replaced enrollment cannot reset the fixed single-use marker.
+            self.put("bounded-activation.json",adapter.json_bytes(dict(native_auth,request_id="4"*32)))
+            with self.assertRaises(adapter.Refused):
+                self.poll_custody()
+
     def test_verified_custody_bridge_activates_only_authorized_release(self):
         old = self.first()
         new = self.admit(True)
