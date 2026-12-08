@@ -34,6 +34,8 @@ PORT = 18600
 INTAKE_ROOT = Path('/var/lib/rcat-stage-intake')
 INTAKE_POLICY = Path('/etc/rcat-stage-exec/l3-intake.json')
 CUSTODY_VERIFICATION = 'protected-verified-signed-stage-custody'
+BOUNDED_BASE = 'd45edd18ea5846dfb9914039212040853648293e'
+BOUNDED_ARCHIVE = '1d585564c5c6aacc25fedcb7953940bf1cfd9b54fcbbd779cd83237e1aeb950d'
 EXPECTED_ARGV = '/usr/bin/python3 -I -m http.server 18600 --bind 127.0.0.1 --directory /var/lib/rcat-radio-listener-stage/current'
 TEMPLATE = HERE.parent / 'config/staging/rcat-radio-listener-stage.service.example'
 UNIT_PATH = Path('/etc/systemd/system') / UNIT
@@ -393,6 +395,14 @@ class StageAdapter:
         pin = policy['pending'].get('radio')
         if pin is None:
             return None
+        def refresh():
+            require(self.read(INTAKE_POLICY, 8192) == raw and self.now() < end,
+                    'Radio authority changed or expired')
+        return self._verified_custody(q, pin, refresh)
+
+    def _verified_custody(self, q, pin, refresh):
+        # Both exact manual and explicitly enrolled bounded transactions use
+        # the identical protected custody layout, receipt and archive verifier.
         keys = {'source', 'run_id', 'artifact_id', 'wrapper_digest', 'subject_digest'}
         require(type(pin) is dict and set(pin) in (keys, keys | {'event'})
                 and pin.get('event', 'workflow_dispatch') in ('workflow_dispatch', 'push')
@@ -427,8 +437,8 @@ class StageAdapter:
         receipt = {'schema': 1, 'component': COMPONENT, 'source_sha': q['source_sha'],
                    'archive_sha256': q['archive_sha256'], 'verification': CUSTODY_VERIFICATION}
         admission.verify_archive(io.BytesIO(data), receipt)
-        require(self.read(INTAKE_POLICY, 8192) == raw and self.now() < end
-                and int(self.now()) <= q['not_after'], 'Radio authority changed or expired')
+        refresh()
+        require(int(self.now()) <= q['not_after'], 'Radio authority changed or expired')
         # Under the existing native lock, retain exact immutable signed archive.
         # A failed or interrupted copy cannot authorize an action.
         destination = self.root / 'inbox' / (q['archive_sha256'] + '.tar.gz')
@@ -507,8 +517,8 @@ class StageAdapter:
             if temporary.exists():
                 shutil.rmtree(temporary)
 
-    def request(self, machine, current, previous, journal, operation):
-        q = self.read_json(self.root / 'transaction.json')
+    def request(self, machine, current, previous, journal, operation, *, bounded_request=None):
+        q = self.read_json(self.root / 'transaction.json') if bounded_request is None else bounded_request
         now = int(self.now())
         require(isinstance(q, dict) and set(q) == REQUEST_KEYS and type(q['schema']) is int and q['schema'] == 1
                 and q['component'] == COMPONENT and q['machine_id'] == machine
@@ -522,10 +532,10 @@ class StageAdapter:
         require(not os.path.lexists(self.root / 'transactions' / q['request_id']), 'Stage transaction replay refused')
         return q
 
-    def preflight(self, operation=None, *, custody_receipt=None):
+    def preflight(self, operation=None, *, custody_receipt=None, bounded_request=None):
         machine = self.target()
         current, previous, j = self.state()
-        q = self.request(machine, current, previous, j, operation)
+        q = self.request(machine, current, previous, j, operation, bounded_request=bounded_request)
         active = self.runtime.inspect()
         if q['operation'] == 'activate':
             require(j is None or j['status'] == 'healthy', 'Unresolved Stage transaction; explicit recovery required')
@@ -557,9 +567,13 @@ class StageAdapter:
             require(receipt['source_sha'] == q['source_sha'], 'Rollback source identity mismatch')
         return q, current, previous, next_previous, receipt, files, active
 
-    def apply(self, operation, *, custody_receipt=None):
+    def apply(self, operation, *, custody_receipt=None, bounded_request=None, before_consume=None):
         q, current, previous, next_previous, receipt, files, active = self.preflight(
-            operation, custody_receipt=custody_receipt)
+            operation, custody_receipt=custody_receipt, bounded_request=bounded_request)
+        if bounded_request is not None:
+            require(operation=='activate' and custody_receipt is not None
+                    and before_consume is not None, 'Incomplete bounded transaction')
+            before_consume()
         require(int(self.now()) <= q['not_after'], 'Stage transaction expired during preflight')
         # O_EXCL consumes only the root-local request before any release/runtime write.
         write_new(self.root / 'transactions' / q['request_id'], json_bytes(q))
@@ -583,12 +597,134 @@ class StageAdapter:
         return {'status': 'healthy', 'source_sha': receipt['source_sha'], 'archive_sha256': j['to'],
                 'previous_archive_sha256': next_previous, 'operation': operation}
 
+    def poll_bounded(self, current, previous, journal):
+        """One separately root-enrolled activation from protected L3 custody.
+
+        Never write the shared intake policy or replace an existing manual
+        transaction. Use the same native transaction and journal path.
+        """
+        auth_path=self.root/'bounded-activation.json'
+        raw=self.read(auth_path,8192)
+        a=admission.unique_json(raw)
+        machine=self.target()
+        keys={'kind','machine_id','request_id','authority_digest','baseline',
+              'expected_current','expected_previous','expected_journal_request_id',
+              'issued_at','expires_at'}
+        require(type(a) is dict and set(a)==keys and a['kind']=='rcat.radio.stage.bounded-activation.v1'
+                and a['machine_id']==machine and matches(NONCE,a['request_id'])
+                and a['baseline']==BOUNDED_BASE and a['expected_current']==BOUNDED_ARCHIVE
+                and (a['expected_previous'] is None or matches(DIGEST,a['expected_previous']))
+                and matches(NONCE,a['expected_journal_request_id'])
+                and isinstance(a['authority_digest'],str) and a['authority_digest'].startswith('sha256:')
+                and matches(DIGEST,a['authority_digest'][7:]),'Invalid bounded Radio authorization')
+        def utc(value):
+            require(isinstance(value,str) and re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',value),
+                'Invalid bounded timestamp')
+            return datetime.strptime(value,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp()
+        start,end=utc(a['issued_at']),utc(a['expires_at'])
+        require(start<=self.now() and start<end<=start+30*86400,'Invalid bounded authorization window')
+        marker=self.root/('bounded-activation-'+BOUNDED_BASE+'.json')
+        authority='sha256:'+hashlib.sha256(raw).hexdigest()
+        if os.path.lexists(marker):
+            saved=self.read_json(marker)
+            require(type(saved) is dict and set(saved)=={'authority_digest','transaction'}
+                    and saved['authority_digest']==authority and type(saved['transaction']) is dict
+                    and saved['transaction'].get('request_id')==a['request_id']
+                    and journal is not None and journal['request_id']==a['request_id']
+                    and journal['status']=='healthy'
+                    and self.read_json(self.root/'transactions'/a['request_id'])==saved['transaction'],
+                    'Bounded Radio activation requires reconciliation')
+            return {'status':'no_pending_activation','operation':'poll'}
+        if self.now()>=end:
+            return {'status':'expired_activation','operation':'poll'}
+        require(current==a['expected_current'] and previous==a['expected_previous']
+                and journal is not None and journal['request_id']==a['expected_journal_request_id']
+                and journal['status']=='healthy','Accepted Radio baseline differs')
+        require(self.known(current)[0]['source_sha']==BOUNDED_BASE,'Accepted Radio source differs')
+        # A still-unconsumed manual transaction is never overridden by automation.
+        manual=self.root/'transaction.json'
+        manual_raw=self.read(manual) if os.path.lexists(manual) else None
+        if manual_raw is not None:
+            q=admission.unique_json(manual_raw)
+            require(type(q) is dict and set(q)==REQUEST_KEYS and matches(NONCE,q['request_id'])
+                    and q['request_id']==journal['request_id']
+                    and self.read_json(self.root/'transactions'/q['request_id'])==q,
+                    'Manual Radio transaction requires reconciliation')
+        for path in (INTAKE_POLICY.parent,INTAKE_ROOT):
+            for parent in (path,*path.parents):
+                check_dir(parent,self.owner)
+            check_dir(path,self.owner,0o700)
+        companion=INTAKE_POLICY.with_name('l3-discovery-window.json')
+        parent_raw=self.read(INTAKE_POLICY,8192)
+        comp_raw=self.read(companion,8192)
+        p=admission.unique_json(parent_raw)
+        c=admission.unique_json(comp_raw)
+        require('sha256:'+hashlib.sha256(comp_raw).hexdigest()==a['authority_digest']
+                and type(p) is dict and set(p)=={'kind','enabled','issued_at','expires_at','pending'}
+                and p['kind']=='rcat.stage.l3.intake.v1' and p['enabled'] is True
+                and type(p['pending']) is dict and 'radio' not in p['pending']
+                and type(c) is dict and set(c)=={'kind','intake_policy_digest','issued_at','expires_at','pending'}
+                and c['kind']=='rcat.stage.l3.bounded-pilot.v1'
+                and c['intake_policy_digest']=='sha256:'+hashlib.sha256(parent_raw).hexdigest()
+                and type(c['pending']) is dict and type(c['pending'].get('radio')) is dict
+                and set(c['pending']['radio'])=={'baseline','bridge'}
+                and c['pending']['radio']['baseline']==BOUNDED_BASE
+                and matches(SHA,c['pending']['radio']['bridge']),
+                'Bounded Radio intake authority differs')
+        limit=min(end,utc(c['expires_at']),utc(p['expires_at']))
+        require(utc(p['issued_at'])<=utc(c['issued_at'])<=self.now()<limit,
+                'Bounded Radio intake expired or inactive')
+        prefix='radio-bounded-'+BOUNDED_BASE
+        resolved=INTAKE_ROOT/(prefix+'.resolved.json')
+        if not os.path.lexists(resolved):
+            return {'status':'waiting_verified_custody','operation':'poll'}
+        resolved_raw=self.read(resolved,8192)
+        attempt=INTAKE_ROOT/(prefix+'.attempt')
+        attempt_raw=self.read(attempt,8192)
+        record=admission.unique_json(resolved_raw)
+        require(type(record) is dict and set(record)=={'kind','authority_digest','pins','deployment_executed'}
+                and record['kind']=='rcat.stage.l3.bounded-custody.v1'
+                and record['authority_digest']==a['authority_digest'] and record['deployment_executed'] is False,
+                'Bounded Radio custody differs')
+        pin=record['pins']
+        require(type(pin) is dict and set(pin)=={'source','run_id','artifact_id','wrapper_digest','subject_digest','event'}
+                and pin['event']=='push' and matches(SHA,pin['source'])
+                and pin['source'] not in (BOUNDED_BASE,c['pending']['radio']['bridge'])
+                and isinstance(pin['subject_digest'],str) and pin['subject_digest'].startswith('sha256:')
+                and matches(DIGEST,pin['subject_digest'][7:])
+                and admission.unique_json(attempt_raw)=={'authority_digest':a['authority_digest'],'source':pin['source']},
+                'Bounded Radio candidate differs')
+        q={'schema':1,'component':COMPONENT,'operation':'activate','request_id':a['request_id'],
+           'machine_id':machine,'source_sha':pin['source'],'archive_sha256':pin['subject_digest'][7:],
+           'expected_current':current,'expected_previous':previous,
+           'expected_journal_request_id':journal['request_id'],
+           'not_after':min(int(limit)-1,int(self.now())+1800)}
+        def refresh():
+            require(self.now()<limit and int(self.now())<=q['not_after']
+                    and self.read(auth_path,8192)==raw and self.read(INTAKE_POLICY,8192)==parent_raw
+                    and self.read(companion,8192)==comp_raw and self.read(resolved,8192)==resolved_raw
+                    and self.read(attempt,8192)==attempt_raw
+                    and ((manual_raw is None and not os.path.lexists(manual)) or
+                         (manual_raw is not None and self.read(manual)==manual_raw)),
+                    'Bounded Radio authority changed')
+        refresh()
+        receipt=self._verified_custody(q,pin,refresh)
+        if receipt is None:
+            return {'status':'waiting_verified_custody','operation':'poll'}
+        def consume():
+            refresh()
+            write_new(marker,json_bytes({'authority_digest':authority,'transaction':q}))
+        return self.apply('activate',custody_receipt=receipt,bounded_request=q,before_consume=consume)
+
     def poll_activation(self, *, from_custody=False):
         """Use only the existing root-authorized transaction; never mint one."""
         self.target()
         current, previous, journal = self.state()
         require(journal is None or journal['status'] == 'healthy',
                 'Unresolved Stage transaction; explicit recovery required')
+        if from_custody and os.path.lexists(self.root/'bounded-activation.json'):
+            return self.poll_bounded(current,previous,journal)
         try:
             q = self.read_json(self.root / 'transaction.json')
         except FileNotFoundError:
