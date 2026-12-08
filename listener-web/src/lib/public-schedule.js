@@ -61,3 +61,51 @@ export function scheduleDays(now = Date.now()) {
 export function showDate(show) { return show.starts_at.slice(0, 10); }
 /** @param {string} iso */
 export function showTime(iso) { return iso.slice(11, 16); }
+
+/**
+ * Complete exactly once on success, invalid feed, network error or timeout.
+ * Disposing a closed dialog suppresses all callbacks, including late responses.
+ * @param {(result: PublicSchedule | null) => void} onResult
+ * @param {typeof fetch} [fetcher]
+ * @param {number} [timeoutMs]
+ * @returns {() => void}
+ */
+export function loadPublicSchedule(onResult, fetcher = fetch, timeoutMs = 8000) {
+  const controller = new AbortController();
+  let active = true;
+  /** @param {PublicSchedule | null} result */
+  function finish(result) {
+    if (!active) return;
+    active = false;
+    clearTimeout(timer);
+    onResult(result);
+  }
+  const timer = setTimeout(() => {
+    controller.abort();
+    finish(null);
+  }, timeoutMs);
+
+  void (async () => {
+    let result = null;
+    try {
+      const response = await fetcher('/radio-schedule.json', {
+        headers: { Accept: 'application/json' },
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (response.ok && response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
+        result = parsePublicSchedule(await response.json());
+      }
+    } catch {
+      // A network failure is unavailable; cancel/timeout already settle once.
+    }
+    finish(result);
+  })();
+
+  return () => {
+    active = false;
+    clearTimeout(timer);
+    controller.abort();
+  };
+}
