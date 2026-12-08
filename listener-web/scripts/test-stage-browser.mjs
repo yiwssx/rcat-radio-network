@@ -118,6 +118,7 @@ try {
     return true;
   })()`), true, 'Schedule button not available');
   await waitFor(() => evaluate("!!document.querySelector('dialog[open]')"), 'Stage schedule dialog');
+  await waitFor(() => evaluate("document.querySelector('dialog .schedule-content')?.textContent.includes('ปิดการโหลดผังรายการจากสถานีจริง')"), 'Stage schedule intentionally disabled');
   await sleep(500);
   assert.deepEqual(failures, [], 'Browser requests/errors violate Stage isolation');
   assert.ok([...actualPaths].some(path => /^\/assets\/.+\.js$/.test(path)), 'No compiled JS was loaded');

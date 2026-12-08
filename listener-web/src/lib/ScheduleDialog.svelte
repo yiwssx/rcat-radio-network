@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { parsePublicSchedule, scheduleDays, showDate, showTime } from '$lib/public-schedule.js';
+  import { loadPublicSchedule, scheduleDays, showDate, showTime } from '$lib/public-schedule.js';
 
   let { onClose }: { onClose: () => void } = $props();
   let dialog: HTMLDialogElement;
-  let feedState = $state<'loading' | 'ready' | 'error'>('loading');
+  let feedState = $state<'loading' | 'ready' | 'error' | 'disabled'>('loading');
   let mode = $state<'day' | 'week'>('day');
   const days = scheduleDays();
   let selectedDate = $state(days[0].date);
@@ -15,37 +15,19 @@
   onMount(() => {
     dialog.showModal();
     if (import.meta.env.VITE_RCAT_LISTENER_STAGE === '1') {
-      feedState = 'error';
+      feedState = 'disabled';
       return () => { if (dialog.open) dialog.close(); };
     }
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 8000);
-    void (async () => {
-      try {
-        const response = await fetch('/radio-schedule.json', {
-          headers: { Accept: 'application/json' },
-          credentials: 'omit',
-          cache: 'no-store',
-          signal: controller.signal
-        });
-        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
-          throw new Error('Schedule response unavailable');
-        }
-        const parsed = parsePublicSchedule(await response.json());
-        if (!parsed) throw new Error('Schedule stale or invalid');
-        if (!controller.signal.aborted) {
-          shows = parsed.shows;
-          feedState = 'ready';
-        }
-      } catch {
-        if (!controller.signal.aborted) feedState = 'error';
-      } finally {
-        window.clearTimeout(timeout);
+    const cancel = loadPublicSchedule(parsed => {
+      if (parsed) {
+        shows = parsed.shows;
+        feedState = 'ready';
+      } else {
+        feedState = 'error';
       }
-    })();
+    });
     return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
+      cancel();
       if (dialog.open) dialog.close();
     };
   });
@@ -82,6 +64,8 @@
     <div class="schedule-content" role="status" aria-live="polite">
       {#if feedState === 'loading'}
         <p class="schedule-empty">กำลังโหลดผังรายการจากสถานี…</p>
+      {:else if feedState === 'disabled'}
+        <p class="schedule-empty">Staging · ปิดการโหลดผังรายการจากสถานีจริง</p>
       {:else if feedState === 'error'}
         <p class="schedule-empty">ยังไม่สามารถแสดงผังรายการได้ในขณะนี้</p>
       {:else if mode === 'day'}
