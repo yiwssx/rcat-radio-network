@@ -10,12 +10,13 @@ const chromeBin = process.argv[2];
 assert.ok(chromeBin, 'Pass the existing CI Chromium/Chrome executable');
 const origin = 'http://127.0.0.1:4174';
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-async function waitFor(get, label) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function waitFor(get, label, timeoutMs = 10000) {
+  const deadline = performance.now() + timeoutMs;
+  do {
     const result = await get();
     if (result) return result;
     await sleep(100);
-  }
+  } while (performance.now() < deadline);
   throw new Error('Timed out: ' + label);
 }
 
@@ -26,15 +27,23 @@ const chrome = spawn(chromeBin, [
   '--host-resolver-rules=EXCLUDE 127.0.0.1, MAP * ~NOTFOUND',
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
   '--user-data-dir=' + profile, 'about:blank',
-], { stdio: 'ignore' });
+], { stdio: ['ignore', 'ignore', 'pipe'] });
+let browserDiagnostics = '';
+chrome.stderr.setEncoding('utf8');
+chrome.stderr.on('data', chunk => {
+  // Bounded tail from a disposable, isolated CI browser; no credentials.
+  browserDiagnostics = (browserDiagnostics + chunk).slice(-8192);
+});
 let spawnError;
 chrome.on('error', error => { spawnError = error; });
 let ws;
 try {
   const port = await waitFor(async () => {
-    if (spawnError || chrome.exitCode !== null) throw spawnError ?? new Error('Chromium exited at startup');
+    if (spawnError || chrome.exitCode !== null || chrome.signalCode !== null) {
+      throw spawnError ?? new Error('Chromium exited at startup: ' + (chrome.exitCode ?? chrome.signalCode));
+    }
     return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0];
-  }, 'isolated Chrome debugger');
+  }, 'isolated Chrome debugger', 60000);
   assert.match(port, /^\d+$/);
   const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
   const page = pages.find(target => target.type === 'page');
@@ -124,6 +133,9 @@ try {
   assert.ok([...actualPaths].some(path => /^\/assets\/.+\.js$/.test(path)), 'No compiled JS was loaded');
   assert.ok([...actualPaths].some(path => /^\/assets\/.+\.css$/.test(path)), 'No compiled CSS was loaded');
   console.log('PASS: compiled Stage browser renders, play disabled, no audio, links local, schedule opens; only loopback static requests');
+} catch (error) {
+  if (browserDiagnostics) console.error('Isolated Chromium stderr (tail):\n' + browserDiagnostics);
+  throw error;
 } finally {
   ws?.close();
   if (!spawnError && chrome.exitCode === null && chrome.signalCode === null) {
