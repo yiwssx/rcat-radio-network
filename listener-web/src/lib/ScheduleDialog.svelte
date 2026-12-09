@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { loadPublicSchedule, scheduleDays, showDate, showTime } from '$lib/public-schedule.js';
+  import { loadPublicSchedule, scheduleDays, showOnDate, showTime } from '$lib/public-schedule.js';
 
   let { onClose }: { onClose: () => void } = $props();
   let dialog: HTMLDialogElement;
@@ -10,7 +10,7 @@
   let selectedDate = $state(days[0].date);
   let shows = $state<{ title: string; starts_at: string; ends_at: string }[]>([]);
 
-  const selectedShows = $derived(shows.filter(show => showDate(show) === selectedDate));
+  const selectedShows = $derived(shows.filter(show => showOnDate(show, selectedDate)));
 
   onMount(() => {
     dialog.showModal();
@@ -84,7 +84,7 @@
       {:else}
         <div class="schedule-week">
           {#each days as day (day.date)}
-            {@const dayShows = shows.filter(show => showDate(show) === day.date)}
+            {@const dayShows = shows.filter(show => showOnDate(show, day.date))}
             <section class="schedule-day-group" aria-label={day.today ? 'วันนี้' : day.label}>
               <h3>{day.today ? 'วันนี้' : day.label}</h3>
               {#if dayShows.length}

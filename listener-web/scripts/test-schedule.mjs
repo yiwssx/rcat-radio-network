@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { loadPublicSchedule, parsePublicSchedule, scheduleDays, showDate, showTime } from '../src/lib/public-schedule.js';
+import { loadPublicSchedule, parsePublicSchedule, scheduleDays, showDate, showOnDate, showTime } from '../src/lib/public-schedule.js';
 
 const now = Date.parse('2026-11-15T07:10:00+07:00');
 const feed = {
@@ -26,6 +26,19 @@ assert.equal(scheduleDays(now)[0].date, '2026-11-15');
 assert.equal(scheduleDays(now)[6].date, '2026-11-21');
 assert.equal(showDate(feed.shows[0]), '2026-11-15');
 assert.equal(showTime(feed.shows[0].starts_at), '08:00');
+
+const overnight = {
+  title: 'After midnight',
+  starts_at: '2026-11-15T23:30:00+07:00',
+  ends_at: '2026-11-16T01:00:00+07:00',
+};
+assert.equal(showOnDate(overnight, '2026-11-14'), false);
+assert.equal(showOnDate(overnight, '2026-11-15'), true);
+assert.equal(showOnDate(overnight, '2026-11-16'), true);
+assert.equal(showOnDate(overnight, '2026-11-17'), false);
+assert.equal(showOnDate({ ...overnight, ends_at: '2026-11-16T00:00:00+07:00' }, '2026-11-16'), false);
+assert.equal(showOnDate(feed.shows[0], '2026-11-15'), true);
+
 // A fetch that never resolves must still settle the visible loading state.
 let signal;
 let late;
