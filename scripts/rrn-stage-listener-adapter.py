@@ -400,7 +400,7 @@ class StageAdapter:
                     'Radio authority changed or expired')
         return self._verified_custody(q, pin, refresh)
 
-    def _verified_custody(self, q, pin, refresh):
+    def _verified_custody(self, q, pin, refresh, *, measure_only=False):
         # Both exact manual and explicitly enrolled bounded transactions use
         # the identical protected custody layout, receipt and archive verifier.
         keys = {'source', 'run_id', 'artifact_id', 'wrapper_digest', 'subject_digest'}
@@ -423,7 +423,9 @@ class StageAdapter:
         require(set(p.name for p in custody.iterdir()) == {
             admission.ARCHIVE, 'bundle.jsonl', 'receipt.json'
         }, 'Unexpected Radio custody layout')
-        evidence = self.read_json(custody / 'receipt.json')
+        evidence_path = custody / 'receipt.json'
+        evidence_raw = self.read(evidence_path)
+        evidence = admission.unique_json(evidence_raw)
         bundle = self.read(custody / 'bundle.jsonl', 1024*1024)
         require(bool(bundle) and evidence == {
             'kind': 'rcat.stage.l3.custody.v1', 'target': 'radio',
@@ -445,8 +447,12 @@ class StageAdapter:
         if os.path.lexists(destination):
             require(self.read(destination, admission.MAX_BYTES) == data,
                     'Existing Radio inbox differs from verified custody')
-        else:
+        elif not measure_only:
             write_new(destination, data)
+        if measure_only:
+            require(self.read(evidence_path) == evidence_raw, 'Radio custody receipt changed')
+            refresh()
+            return 'sha256:' + hashlib.sha256(evidence_raw).hexdigest()
         return receipt
 
     def candidate(self, receipt):
@@ -597,7 +603,7 @@ class StageAdapter:
         return {'status': 'healthy', 'source_sha': receipt['source_sha'], 'archive_sha256': j['to'],
                 'previous_archive_sha256': next_previous, 'operation': operation}
 
-    def poll_bounded(self, current, previous, journal):
+    def poll_bounded(self, current, previous, journal, *, measure_only=False):
         """One separately root-enrolled activation from protected L3 custody.
 
         Never write the shared intake policy or replace an existing manual
@@ -667,11 +673,22 @@ class StageAdapter:
                 and type(c) is dict and set(c)=={'kind','intake_policy_digest','issued_at','expires_at','pending'}
                 and c['kind']=='rcat.stage.l3.bounded-pilot.v1'
                 and c['intake_policy_digest']=='sha256:'+hashlib.sha256(parent_raw).hexdigest()
-                and type(c['pending']) is dict and type(c['pending'].get('radio')) is dict
-                and set(c['pending']['radio'])=={'baseline','bridge'}
-                and c['pending']['radio']['baseline']==BOUNDED_BASE
-                and matches(SHA,c['pending']['radio']['bridge']),
+                and type(c['pending']) is dict and type(c['pending'].get('radio')) is dict,
                 'Bounded Radio intake authority differs')
+        enrollment=c['pending']['radio']
+        legacy_keys={'baseline','bridge'}
+        exact=set(enrollment)==legacy_keys|{'source','tree'}
+        require((set(enrollment)==legacy_keys or exact)
+                and enrollment['baseline']==BOUNDED_BASE
+                and matches(SHA,enrollment['bridge']),
+                'Bounded Radio intake enrollment differs')
+        if exact:
+            # Shared L3 verifies the immutable commit/tree independently. The
+            # exact tree pin stays bound by the raw companion authority digest.
+            require(matches(SHA,enrollment['source']) and matches(SHA,enrollment['tree'])
+                    and enrollment['source'] not in (BOUNDED_BASE,enrollment['bridge']),
+                    'Invalid exact Radio enrollment')
+        require(not measure_only or exact, 'Exact Radio enrollment required for measurement')
         limit=min(end,utc(c['expires_at']),utc(p['expires_at']))
         require(utc(p['issued_at'])<=utc(c['issued_at'])<=self.now()<limit,
                 'Bounded Radio intake expired or inactive')
@@ -690,7 +707,8 @@ class StageAdapter:
         pin=record['pins']
         require(type(pin) is dict and set(pin)=={'source','run_id','artifact_id','wrapper_digest','subject_digest','event'}
                 and pin['event']=='push' and matches(SHA,pin['source'])
-                and pin['source'] not in (BOUNDED_BASE,c['pending']['radio']['bridge'])
+                and pin['source'] not in (BOUNDED_BASE,enrollment['bridge'])
+                and (not exact or pin['source']==enrollment['source'])
                 and isinstance(pin['subject_digest'],str) and pin['subject_digest'].startswith('sha256:')
                 and matches(DIGEST,pin['subject_digest'][7:])
                 and admission.unique_json(attempt_raw)=={'authority_digest':a['authority_digest'],'source':pin['source']},
@@ -709,13 +727,29 @@ class StageAdapter:
                          (manual_raw is not None and self.read(manual)==manual_raw)),
                     'Bounded Radio authority changed')
         refresh()
-        receipt=self._verified_custody(q,pin,refresh)
+        receipt=self._verified_custody(q,pin,refresh,measure_only=measure_only)
         if receipt is None:
             return {'status':'waiting_verified_custody','operation':'poll'}
+        if measure_only:
+            return {'status':'ready','operation':'measure-bounded-candidate',
+                    'source':pin['source'],'bridge':enrollment['bridge'],
+                    'source_tree':enrollment['tree'],'runtime_base':enrollment['baseline'],
+                    'evidence_digest':receipt}
         def consume():
             refresh()
             write_new(marker,json_bytes({'authority_digest':authority,'transaction':q}))
         return self.apply('activate',custody_receipt=receipt,bounded_request=q,before_consume=consume)
+
+    def measure_bounded_candidate(self):
+        """Check exact protected state and custody without preparing or starting Stage."""
+        self.target()
+        current, previous, journal = self.state()
+        require(journal is not None and journal['status'] == 'healthy',
+                'No healthy accepted Radio baseline')
+        if not os.path.lexists(self.root / 'bounded-activation.json'):
+            return {'status':'no_pending_activation','operation':'measure-bounded-candidate'}
+        result = self.poll_bounded(current, previous, journal, measure_only=True)
+        return dict(result, operation='measure-bounded-candidate')
 
     def poll_activation(self, *, from_custody=False):
         """Use only the existing root-authorized transaction; never mint one."""
@@ -779,7 +813,8 @@ def protected_source():
 
 def main():
     require(os.geteuid() == 0, 'Local root operator only')
-    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback', '--poll-activation', '--poll-custody-activation'),
+    require(len(sys.argv) == 2 and sys.argv[1] in ('--preflight', '--activate', '--verify', '--rollback', '--poll-activation', '--poll-custody-activation',
+                                               '--measure-bounded-candidate'),
             'Only fixed local Stage actions are accepted')
     protected_source()
     load_admission()
@@ -792,6 +827,8 @@ def main():
                       'operation': 'preflight'}
         elif action in ('poll-activation', 'poll-custody-activation'):
             result = adapter.poll_activation(from_custody=action == 'poll-custody-activation')
+        elif action == 'measure-bounded-candidate':
+            result = adapter.measure_bounded_candidate()
         elif action == 'verify':
             result = adapter.verify()
         else:
