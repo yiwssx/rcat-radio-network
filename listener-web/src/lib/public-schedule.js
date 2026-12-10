@@ -59,6 +59,13 @@ export function scheduleDays(now = Date.now()) {
 
 /** @param {PublicShow} show */
 export function showDate(show) { return show.starts_at.slice(0, 10); }
+
+/** @param {PublicShow} show @param {string} date */
+export function showOnDate(show, date) {
+  // Feed times use the station's fixed +07:00 offset. An end at midnight is exclusive.
+  return showDate(show) <= date && show.ends_at > `${date}T00:00:00+07:00`;
+}
+
 /** @param {string} iso */
 export function showTime(iso) { return iso.slice(11, 16); }
 
