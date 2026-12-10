@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -160,6 +160,7 @@ try {
     // Chromium helpers can finish writing profile files after the main child
     // exits. Retry transient cleanup errors within Node's bounded rm backoff.
     await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    await assert.rejects(lstat(profile), { code: 'ENOENT' }, 'Isolated Chrome profile must no longer exist');
   } catch (cleanupError) {
     if (smokeFailure) throw new AggregateError([smokeFailure, cleanupError], 'Stage browser smoke and cleanup failed');
     throw cleanupError;
