@@ -28,6 +28,19 @@ const chrome = spawn(chromeBin, [
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
   '--user-data-dir=' + profile, 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
+// Resolve once, including spawn failures; do not attach the listener late.
+const browserClosed = new Promise(resolve => chrome.once('close', resolve));
+async function waitForBrowserClose(ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      browserClosed.then(() => true),
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 let browserDiagnostics = '';
 chrome.stderr.setEncoding('utf8');
 chrome.stderr.on('data', chunk => {
@@ -37,6 +50,7 @@ chrome.stderr.on('data', chunk => {
 let spawnError;
 chrome.on('error', error => { spawnError = error; });
 let ws;
+let smokeFailure;
 try {
   const port = await waitFor(async () => {
     if (spawnError || chrome.exitCode !== null || chrome.signalCode !== null) {
@@ -132,15 +146,24 @@ try {
   assert.deepEqual(failures, [], 'Browser requests/errors violate Stage isolation');
   assert.ok([...actualPaths].some(path => /^\/assets\/.+\.js$/.test(path)), 'No compiled JS was loaded');
   assert.ok([...actualPaths].some(path => /^\/assets\/.+\.css$/.test(path)), 'No compiled CSS was loaded');
-  console.log('PASS: compiled Stage browser renders, play disabled, no audio, links local, schedule opens; only loopback static requests');
 } catch (error) {
   if (browserDiagnostics) console.error('Isolated Chromium stderr (tail):\n' + browserDiagnostics);
-  throw error;
+  smokeFailure = error;
 } finally {
-  ws?.close();
-  if (!spawnError && chrome.exitCode === null && chrome.signalCode === null) {
-    chrome.kill();
-    await once(chrome, 'exit');
+  try {
+    ws?.close();
+    if (!spawnError && chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
+    if (!await waitForBrowserClose(5000)) {
+      if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill('SIGKILL');
+      if (!await waitForBrowserClose(3000)) throw new Error('Isolated Chrome did not close');
+    }
+    // Chromium helpers can finish writing profile files after the main child
+    // exits. Retry transient cleanup errors within Node's bounded rm backoff.
+    await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  } catch (cleanupError) {
+    if (smokeFailure) throw new AggregateError([smokeFailure, cleanupError], 'Stage browser smoke and cleanup failed');
+    throw cleanupError;
   }
-  await rm(profile, { recursive: true, force: true });
 }
+if (smokeFailure) throw smokeFailure;
+console.log('PASS: compiled Stage browser renders, play disabled, no audio, links local, schedule opens; only loopback static requests; profile removed');
