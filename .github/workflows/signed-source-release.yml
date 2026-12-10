@@ -125,9 +125,17 @@ jobs:
             trap 'rm -f "$delta"' EXIT
             git diff --no-renames --name-only -z "$PUSH_BEFORE" "$GITHUB_SHA" > "$delta"
             test -s "$delta"
+            recovery=false
+            if [[ "$PUSH_BEFORE" == 3fdf4f18d3b3139008fee4f563b8f75c8a31fee5 || "$PUSH_BEFORE" == cc0393d22659b9807cc4c87d97e3f38056a02edd ]]; then
+              recovery=true
+              [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo 'Radio recovery requires the first run of its reviewed push' >&2; exit 1; }
+              [[ "$REVIEWED_RECOVERY_BASE" == "$PUSH_BEFORE" ]] || { echo 'Missing or mismatched RCAT_RADIO_PILOT_PR_BASE' >&2; exit 1; }
+              [[ "$REVIEWED_RECOVERY_HEAD" =~ ^[a-f0-9]{40}$ && "$REVIEWED_RECOVERY_HEAD" != 0000000000000000000000000000000000000000 ]] || { echo 'Missing or invalid RCAT_RADIO_PILOT_PR_HEAD' >&2; exit 1; }
+              [[ "$(git rev-parse 'HEAD^{tree}')" == "$REVIEWED_RECOVERY_TREE" ]] || { echo 'Missing or mismatched RCAT_RADIO_PILOT_PR_TREE' >&2; exit 1; }
+              [[ "$(git rev-list --parents -n 1 "$GITHUB_SHA")" == "$GITHUB_SHA $PUSH_BEFORE" ]] || { echo 'Radio recovery requires one exact parent' >&2; exit 1; }
+            fi
             while IFS= read -r -d '' path; do
-              if [[ "$PUSH_BEFORE" == 3fdf4f18d3b3139008fee4f563b8f75c8a31fee5 ]]; then
-                [[ "$REVIEWED_RECOVERY_BASE" == "$PUSH_BEFORE" && "$REVIEWED_RECOVERY_HEAD" =~ ^[a-f0-9]{40}$ && "$REVIEWED_RECOVERY_TREE" =~ ^[a-f0-9]{40}$ ]]
+              if [[ "$recovery" == true ]]; then
                 [[ "$path" == 'listener-web/scripts/test-stage-browser.mjs' || "$path" == '.github/workflows/signed-source-release.yml' ]]
               else
                 [[ "$path" == listener-web/* ]] || { echo 'Mixed-scope push; automatic publication refused' >&2; exit 1; }
@@ -258,6 +266,9 @@ jobs:
           OWNER_ID = 48784420
           REVIEWED_PR = 49
           RECOVERY_PR = 51
+          RETRY_PR = 52
+          RETRY_BASE = "cc0393d22659b9807cc4c87d97e3f38056a02edd"
+          RETRY_BASE_TREE = "a429f74102aa848216d49239aab76b6f260f5610"
           RECOVERY_BASE = "3fdf4f18d3b3139008fee4f563b8f75c8a31fee5"
           ORIGINAL_BRIDGE = "f618a372631faceee6dc317ccd19b311b7483b5f"
           OID = re.compile(r"[0-9a-f]{40}")
@@ -360,14 +371,20 @@ jobs:
 
               need(git("rev-parse", "HEAD").strip() == source.encode()
                    and git("status", "--porcelain") == b"" and parent(source, base))
-              recovery = base == RECOVERY_BASE
-              if recovery:
-                  need(delta(base, source) == {
-                      b".github/workflows/signed-source-release.yml": b"M",
-                      b"listener-web/scripts/test-stage-browser.mjs": b"M",
-                  })
-                  need(parent(base, ORIGINAL_BRIDGE))
-              proof_base, proof_source = (ORIGINAL_BRIDGE, base) if recovery else (base, source)
+              recovery_delta = {
+                  b".github/workflows/signed-source-release.yml": b"M",
+                  b"listener-web/scripts/test-stage-browser.mjs": b"M",
+              }
+              if base == RETRY_BASE:
+                  need(git("rev-parse", base + "^{tree}").strip() == RETRY_BASE_TREE.encode())
+                  need(parent(base, RECOVERY_BASE) and parent(RECOVERY_BASE, ORIGINAL_BRIDGE))
+                  need(delta(RECOVERY_BASE, base) == recovery_delta and delta(base, source) == recovery_delta)
+                  proof_base, proof_source, number = ORIGINAL_BRIDGE, RECOVERY_BASE, RETRY_PR
+              elif base == RECOVERY_BASE:
+                  need(delta(base, source) == recovery_delta and parent(base, ORIGINAL_BRIDGE))
+                  proof_base, proof_source, number = ORIGINAL_BRIDGE, base, RECOVERY_PR
+              else:
+                  proof_base, proof_source, number = base, source, REVIEWED_PR
               need(parent(proof_base, "e14e3d4dd51228b78e665d78e55b3b712279cf11"))
               need(delta(proof_base, proof_source) == {p.encode():b"M" for p in APPROVED})
               for path, pins in APPROVED.items():
@@ -375,7 +392,7 @@ jobs:
                       need(re.fullmatch(rb"100644 blob [0-9a-f]{40}\t"+re.escape(path.encode())+rb"\n",
                                         git("ls-tree", revision, "--", path)))
                       need(hashlib.sha256(git("show", revision+":"+path)).hexdigest() == digest)
-              reviewed_merge(env, source, start, now, git, api, RECOVERY_PR if recovery else REVIEWED_PR)
+              reviewed_merge(env, source, start, now, git, api, number)
               head = env["RADIO_PR_HEAD"]
               r = api("/actions/workflows/418090119/runs?head_sha=" + head
                       + "&event=pull_request&per_page=10")
