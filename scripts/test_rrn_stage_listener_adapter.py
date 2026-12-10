@@ -173,6 +173,36 @@ class AdapterTests(unittest.TestCase):
             return self.a.poll_activation(from_custody=True)
 
     def test_bounded_custody_uses_native_transaction_without_replacing_manual_approval(self):
+        self.exercise_bounded_custody({})
+
+    def test_exact_bounded_custody_preserves_native_transaction(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40})
+
+    def test_exact_bounded_custody_refuses_source_mismatch_before_start(self):
+        self.exercise_bounded_custody({"source":"3"*40,"tree":"f"*40}, error="candidate differs")
+
+    def test_partial_exact_bounded_enrollment_refused(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE}, error="intake enrollment differs")
+
+    def test_exact_bounded_enrollment_requires_lowercase_tree(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"F"*40},
+                                      error="Invalid exact Radio enrollment")
+
+    def test_exact_bounded_enrollment_refuses_baseline_source(self):
+        self.exercise_bounded_custody({"source":SOURCE,"tree":"f"*40},
+                                      error="Invalid exact Radio enrollment")
+
+    def test_measure_exact_candidate_is_read_only(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40}, measure=True)
+
+    def test_measure_refuses_legacy_enrollment(self):
+        self.exercise_bounded_custody({}, error="Exact Radio enrollment required", measure=True)
+
+    def test_measure_refuses_drifted_protected_receipt(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40},
+                                      error="verified custody receipt differs", measure=True, drift=True)
+
+    def exercise_bounded_custody(self, exact_fields, *, error=None, measure=False, drift=False):
         old=self.first()
         new=self.admit(True)
         custody,policy=self.make_verified_custody(new)
@@ -184,7 +214,7 @@ class AdapterTests(unittest.TestCase):
         comp={"kind":"rcat.stage.l3.bounded-pilot.v1",
               "intake_policy_digest":"sha256:"+hashlib.sha256(policy.read_bytes()).hexdigest(),
               "issued_at":legacy["issued_at"],"expires_at":legacy["expires_at"],
-              "pending":{"radio":{"baseline":old["source_sha"],"bridge":old["source_sha"]}}}
+              "pending":{"radio":{"baseline":old["source_sha"],"bridge":old["source_sha"],**exact_fields}}}
         companion.write_bytes(adapter.json_bytes(comp))
         companion.chmod(0o600)
         authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
@@ -202,11 +232,49 @@ class AdapterTests(unittest.TestCase):
         original=(self.root/"transaction.json").read_bytes()
         with patch.object(adapter,"BOUNDED_BASE",old["source_sha"]), \
              patch.object(adapter,"BOUNDED_ARCHIVE",old["archive_sha256"]):
-            self.assertEqual(self.poll_custody()["status"],"waiting_verified_custody")
-            self.assertFalse((self.root/("bounded-activation-"+old["source_sha"]+".json")).exists())
+            marker=self.root/("bounded-activation-"+old["source_sha"]+".json")
+            def run():
+                if not measure:
+                    return self.poll_custody()
+                with self.a.lock(), patch.object(self.a,"apply",side_effect=AssertionError("apply")), \
+                     patch.object(adapter,"write_new",side_effect=AssertionError("write")), \
+                     patch.object(self.runtime,"inspect",side_effect=AssertionError("inspect")), \
+                     patch.object(self.runtime,"start",side_effect=AssertionError("start")):
+                    return self.a.measure_bounded_candidate()
+            if error is None:
+                self.assertEqual(run()["status"],"waiting_verified_custody")
+            self.assertFalse(marker.exists())
             write_custody(prefix+".attempt",{"authority_digest":authority,"source":new["source_sha"]})
             write_custody(prefix+".resolved.json",{"kind":"rcat.stage.l3.bounded-custody.v1",
                         "authority_digest":authority,"pins":pin,"deployment_executed":False})
+            receipt_path=custody/"receipt.json"
+            receipt=json.loads(receipt_path.read_bytes())
+            if drift:
+                receipt["run_id"] += 1
+            # Digest the protected file bytes, not a normalized copy.
+            receipt_path.write_bytes(json.dumps(receipt,indent=2).encode())
+            if error is not None:
+                starts,checks=self.runtime.starts,list(self.runtime.checks)
+                with self.assertRaisesRegex(adapter.Refused,error):
+                    run()
+                self.assertFalse(marker.exists())
+                self.assertEqual(self.a.pointer("current"),old["archive_sha256"])
+                self.assertEqual(self.a.journal()["request_id"],f'{1:032x}')
+                self.assertEqual((self.runtime.starts,self.runtime.checks),(starts,checks))
+                return
+            if measure:
+                before={p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*")
+                        if p.is_file() and not p.is_symlink()}
+                self.assertEqual(run(),{"status":"ready","operation":"measure-bounded-candidate",
+                    "source":new["source_sha"],"bridge":old["source_sha"],
+                    "source_tree":exact_fields["tree"],"runtime_base":old["source_sha"],
+                    "evidence_digest":"sha256:"+hashlib.sha256(receipt_path.read_bytes()).hexdigest()})
+                self.assertEqual(before,{p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*")
+                                        if p.is_file() and not p.is_symlink()})
+                self.assertFalse(marker.exists())
+                self.assertFalse((self.root/"inbox"/(new["archive_sha256"]+".tar.gz")).exists())
+                self.assertEqual(self.a.pointer("current"),old["archive_sha256"])
+                return
             # The ordinary existing cron call now uses the protected
             # enrollment and verified custody, not a per-release manual plan.
             result=self.poll_custody()
