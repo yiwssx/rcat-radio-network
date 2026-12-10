@@ -215,6 +215,171 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/rrn-stage-listener-admission.py --check-unsigned-candidate "$RUNNER_TEMP/radio-stage-candidate" "$GITHUB_SHA" "$ARCHIVE_SHA256"
+      - name: Verify the opt-in exact reviewed Radio merge before signing
+        if: github.event_name == 'push'
+        env:
+          RADIO_PR_HEAD: ${{ vars.RCAT_RADIO_PILOT_PR_HEAD }}
+          RADIO_PR_TREE: ${{ vars.RCAT_RADIO_PILOT_PR_TREE }}
+          RADIO_PR_BASE: ${{ vars.RCAT_RADIO_PILOT_PR_BASE }}
+          RADIO_PR_ISSUED_AT: ${{ vars.RCAT_RADIO_PILOT_PR_ISSUED_AT }}
+          RADIO_PR_EXPIRES_AT: ${{ vars.RCAT_RADIO_PILOT_PR_EXPIRES_AT }}
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          from datetime import datetime, timezone
+
+
+          def need(ok):
+              if not ok:
+                  raise ValueError("Radio exact reviewed merge refused")
+
+
+          def utc(value):
+              need(type(value) is str and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value))
+              return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+          REPOSITORY = "yiwssx/rcat-radio-network"
+          REPOSITORY_ID = 1452579160
+          OWNER_ID = 48784420
+          REVIEWED_PR = 49
+          OID = re.compile(r"[0-9a-f]{40}")
+
+
+          def api_get(path):
+              # Public pinned repository metadata only; no new token or permissions.
+              from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+              class NoRedirect(HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      return None
+
+              opener = build_opener(NoRedirect())
+              with opener.open(Request("https://api.github.com/repos/" + REPOSITORY + path,
+                                       headers={"Accept": "application/vnd.github+json",
+                                                "X-GitHub-Api-Version": "2022-11-28",
+                                                "User-Agent": "rcat-radio-exact-publication"}),
+                               timeout=12) as reply:
+                  data = reply.read(2097153)
+              need(0 < len(data) <= 2097152)
+              return json.loads(data)
+
+
+          def reviewed_merge(env, source, start, now, git, api):
+              approved_head = env.get("RADIO_PR_HEAD", "")
+              approved_tree = env.get("RADIO_PR_TREE", "")
+              need(OID.fullmatch(approved_head) and OID.fullmatch(approved_tree)
+                   and all(x != "0" * 40 for x in (approved_head, approved_tree))
+                   and api is not None)
+              pr = api("/pulls/" + str(REVIEWED_PR))
+              need(pr.get("number") == REVIEWED_PR and pr.get("state") == "closed"
+                   and pr.get("merged") is True and pr.get("draft") is False
+                   and pr.get("merge_commit_sha") == source
+                   and (pr.get("merged_by") or {}).get("id") == OWNER_ID
+                   and start <= utc(pr.get("merged_at")) <= now)
+              head, base = pr.get("head") or {}, pr.get("base") or {}
+              need(head.get("sha") == approved_head and base.get("ref") == "main"
+                   and all((ref.get("repo") or {}).get("id") == REPOSITORY_ID
+                           and (ref.get("repo") or {}).get("full_name") == REPOSITORY
+                           and (ref.get("repo") or {}).get("private") is False
+                           for ref in (head, base)))
+              reviewed = api("/git/commits/" + approved_head)
+              need(reviewed.get("sha") == approved_head
+                   and (reviewed.get("tree") or {}).get("sha") == approved_tree)
+              need(git("rev-parse", source + "^{tree}").strip() == approved_tree.encode())
+              need(api("/git/ref/heads/main")["object"]["sha"] == source)
+
+
+
+          APPROVED = {
+              "listener-web/scripts/test-schedule.mjs": (
+                      "c5e2df31d33c04e3eaeac968f84b56f09ea2841b1358d1f9cfa82fdc0835350b",
+                      "960f18c5d9ec6499e2e579b96c4d689d3721540824ffb2c9f38af16e76c3c0f9"),
+                  "listener-web/src/lib/ScheduleDialog.svelte": (
+                      "6fdf9b0c50619ec4163c02bb1f806d0ace076768cbc702e900c7f6c611e796c6",
+                      "f2399c6f92e1a64f7e7d3d148796e29183280d8bc22def9fb0e5b4b5404467a4"),
+                  "listener-web/src/lib/public-schedule.js": (
+                      "d2647fcbffc73892f957069d8ea3892d2ad0dfeebb943395008cbaf1d677e202",
+                      "4b99d72cb4c02349c2bf3560b0be1e399045af5c11c38071a336ed1a85537fd5"),
+              
+          }
+
+
+          def cmd(*args):
+              result = subprocess.run(["git", "--no-replace-objects", *args], check=True,
+                                      stdout=subprocess.PIPE, timeout=15)
+              need(len(result.stdout) <= 1048576)
+              return result.stdout
+
+
+          def validate(env, event, git, api, now):
+              if not any(env.get(x, "") for x in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE",
+                                                 "RADIO_PR_ISSUED_AT", "RADIO_PR_EXPIRES_AT")):
+                  return False
+              source, base = env["GITHUB_SHA"], env.get("RADIO_PR_BASE", "")
+              now = now.replace(microsecond=0)
+              start, end = utc(env.get("RADIO_PR_ISSUED_AT")), utc(env.get("RADIO_PR_EXPIRES_AT"))
+              need(OID.fullmatch(source) and OID.fullmatch(base) and source != base
+                   and start <= now < end and (end-start).total_seconds() <= 86400
+                   and env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_RUN_ATTEMPT") == "1"
+                   and env.get("GITHUB_REF") == "refs/heads/main"
+                   and env.get("GITHUB_ACTOR") == env.get("GITHUB_TRIGGERING_ACTOR") == "yiwssx"
+                   and env.get("GITHUB_ACTOR_ID") == str(OWNER_ID)
+                   and event.get("before") == base and event.get("after") == source
+                   and event.get("ref") == "refs/heads/main" and event.get("forced") is False
+                   and event.get("deleted") is False and event.get("repository",{}).get("id") == REPOSITORY_ID
+                   and event.get("sender",{}).get("id") == OWNER_ID)
+              need(git("rev-parse", "HEAD").strip() == source.encode()
+                   and git("status", "--porcelain") == b""
+                   and git("rev-list", "--parents", "-n", "1", source).split() == [source.encode(),base.encode()]
+                   and git("rev-list", "--parents", "-n", "1", base).split()
+                   == [base.encode(),b"e14e3d4dd51228b78e665d78e55b3b712279cf11"])
+              paths = git("diff", "--name-status", "--no-renames", "-z", base, source, "--").split(b"\0")
+              need(paths[-1] == b"" and len(paths) == 2 * len(APPROVED) + 1
+                   and dict(zip(paths[1:-1:2],paths[:-1:2])) == {p.encode():b"M" for p in APPROVED})
+              for path, pins in APPROVED.items():
+                  for revision, digest in zip((base,source), pins):
+                      need(re.fullmatch(rb"100644 blob [0-9a-f]{40}\t"+re.escape(path.encode())+rb"\n",
+                                        git("ls-tree", revision, "--", path)))
+                      need(hashlib.sha256(git("show", revision+":"+path)).hexdigest() == digest)
+              reviewed_merge(env, source, start, now, git, api)
+              head = env["RADIO_PR_HEAD"]
+              r = api("/actions/workflows/418090119/runs?head_sha=" + head
+                      + "&event=pull_request&per_page=10")
+              rows = r["workflow_runs"]
+              need(r["total_count"] == len(rows) <= 10)
+              applicable = [row for row in rows if row["head_sha"] == head and row.get("event") == "pull_request"
+                            and row.get("workflow_id") == 418090119
+                            and all(row[k]["id"] == REPOSITORY_ID for k in ("repository","head_repository"))]
+              need(len(applicable) == 1 and applicable[0]["status"] == "completed"
+                   and applicable[0]["conclusion"] == "success" and type(applicable[0]["id"]) is int
+                   and applicable[0]["id"] > 0)
+              checked = api("/actions/runs/" + str(applicable[0]["id"]) + "/jobs?filter=latest&per_page=20")
+              jobs = checked["jobs"]
+              need(checked["total_count"] == len(jobs) <= 20)
+              candidates = [x for x in jobs if x["name"] == "Check, test, build and package static listener"]
+              need(len(candidates)==1 and candidates[0]["head_sha"]==head
+                   and candidates[0]["run_id"]==applicable[0]["id"]
+                   and candidates[0]["status"]=="completed" and candidates[0]["conclusion"]=="success")
+              need(api("/git/ref/heads/main")["object"]["sha"] == source)
+              return True
+
+
+          if __name__ == "__main__":
+              if any(os.getenv(x) for x in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE",
+                                            "RADIO_PR_ISSUED_AT", "RADIO_PR_EXPIRES_AT")):
+                  with Path(os.environ["GITHUB_EVENT_PATH"]).open("rb") as event_file:
+                      raw = event_file.read(1048577)
+                  need(0 < len(raw) <= 1048576)
+                  need(validate(os.environ, json.loads(raw), cmd, api_get, datetime.now(timezone.utc)))
+                  print("RADIO_REVIEWED_MERGE=PASS")
+          PY
       - name: Sign exact downloaded Stage archive bytes with GitHub artifact attestation
         uses: actions/attest@v4
         with:
