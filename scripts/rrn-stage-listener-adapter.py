@@ -667,11 +667,21 @@ class StageAdapter:
                 and type(c) is dict and set(c)=={'kind','intake_policy_digest','issued_at','expires_at','pending'}
                 and c['kind']=='rcat.stage.l3.bounded-pilot.v1'
                 and c['intake_policy_digest']=='sha256:'+hashlib.sha256(parent_raw).hexdigest()
-                and type(c['pending']) is dict and type(c['pending'].get('radio')) is dict
-                and set(c['pending']['radio'])=={'baseline','bridge'}
-                and c['pending']['radio']['baseline']==BOUNDED_BASE
-                and matches(SHA,c['pending']['radio']['bridge']),
+                and type(c['pending']) is dict and type(c['pending'].get('radio')) is dict,
                 'Bounded Radio intake authority differs')
+        enrollment=c['pending']['radio']
+        legacy_keys={'baseline','bridge'}
+        exact=set(enrollment)==legacy_keys|{'source','tree'}
+        require((set(enrollment)==legacy_keys or exact)
+                and enrollment['baseline']==BOUNDED_BASE
+                and matches(SHA,enrollment['bridge']),
+                'Bounded Radio intake enrollment differs')
+        if exact:
+            # Shared L3 verifies the immutable commit/tree independently. The
+            # exact tree pin stays bound by the raw companion authority digest.
+            require(matches(SHA,enrollment['source']) and matches(SHA,enrollment['tree'])
+                    and enrollment['source'] not in (BOUNDED_BASE,enrollment['bridge']),
+                    'Invalid exact Radio enrollment')
         limit=min(end,utc(c['expires_at']),utc(p['expires_at']))
         require(utc(p['issued_at'])<=utc(c['issued_at'])<=self.now()<limit,
                 'Bounded Radio intake expired or inactive')
@@ -690,7 +700,8 @@ class StageAdapter:
         pin=record['pins']
         require(type(pin) is dict and set(pin)=={'source','run_id','artifact_id','wrapper_digest','subject_digest','event'}
                 and pin['event']=='push' and matches(SHA,pin['source'])
-                and pin['source'] not in (BOUNDED_BASE,c['pending']['radio']['bridge'])
+                and pin['source'] not in (BOUNDED_BASE,enrollment['bridge'])
+                and (not exact or pin['source']==enrollment['source'])
                 and isinstance(pin['subject_digest'],str) and pin['subject_digest'].startswith('sha256:')
                 and matches(DIGEST,pin['subject_digest'][7:])
                 and admission.unique_json(attempt_raw)=={'authority_digest':a['authority_digest'],'source':pin['source']},

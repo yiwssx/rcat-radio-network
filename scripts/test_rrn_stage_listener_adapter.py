@@ -173,6 +173,26 @@ class AdapterTests(unittest.TestCase):
             return self.a.poll_activation(from_custody=True)
 
     def test_bounded_custody_uses_native_transaction_without_replacing_manual_approval(self):
+        self.exercise_bounded_custody({})
+
+    def test_exact_bounded_custody_preserves_native_transaction(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40})
+
+    def test_exact_bounded_custody_refuses_source_mismatch_before_start(self):
+        self.exercise_bounded_custody({"source":"3"*40,"tree":"f"*40}, error="candidate differs")
+
+    def test_partial_exact_bounded_enrollment_refused(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE}, error="intake enrollment differs")
+
+    def test_exact_bounded_enrollment_requires_lowercase_tree(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"F"*40},
+                                      error="Invalid exact Radio enrollment")
+
+    def test_exact_bounded_enrollment_refuses_baseline_source(self):
+        self.exercise_bounded_custody({"source":SOURCE,"tree":"f"*40},
+                                      error="Invalid exact Radio enrollment")
+
+    def exercise_bounded_custody(self, exact_fields, *, error=None):
         old=self.first()
         new=self.admit(True)
         custody,policy=self.make_verified_custody(new)
@@ -184,7 +204,7 @@ class AdapterTests(unittest.TestCase):
         comp={"kind":"rcat.stage.l3.bounded-pilot.v1",
               "intake_policy_digest":"sha256:"+hashlib.sha256(policy.read_bytes()).hexdigest(),
               "issued_at":legacy["issued_at"],"expires_at":legacy["expires_at"],
-              "pending":{"radio":{"baseline":old["source_sha"],"bridge":old["source_sha"]}}}
+              "pending":{"radio":{"baseline":old["source_sha"],"bridge":old["source_sha"],**exact_fields}}}
         companion.write_bytes(adapter.json_bytes(comp))
         companion.chmod(0o600)
         authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
@@ -202,11 +222,22 @@ class AdapterTests(unittest.TestCase):
         original=(self.root/"transaction.json").read_bytes()
         with patch.object(adapter,"BOUNDED_BASE",old["source_sha"]), \
              patch.object(adapter,"BOUNDED_ARCHIVE",old["archive_sha256"]):
-            self.assertEqual(self.poll_custody()["status"],"waiting_verified_custody")
-            self.assertFalse((self.root/("bounded-activation-"+old["source_sha"]+".json")).exists())
+            marker=self.root/("bounded-activation-"+old["source_sha"]+".json")
+            if error is None:
+                self.assertEqual(self.poll_custody()["status"],"waiting_verified_custody")
+            self.assertFalse(marker.exists())
             write_custody(prefix+".attempt",{"authority_digest":authority,"source":new["source_sha"]})
             write_custody(prefix+".resolved.json",{"kind":"rcat.stage.l3.bounded-custody.v1",
                         "authority_digest":authority,"pins":pin,"deployment_executed":False})
+            if error is not None:
+                starts,checks=self.runtime.starts,list(self.runtime.checks)
+                with self.assertRaisesRegex(adapter.Refused,error):
+                    self.poll_custody()
+                self.assertFalse(marker.exists())
+                self.assertEqual(self.a.pointer("current"),old["archive_sha256"])
+                self.assertEqual(self.a.journal()["request_id"],f'{1:032x}')
+                self.assertEqual((self.runtime.starts,self.runtime.checks),(starts,checks))
+                return
             # The ordinary existing cron call now uses the protected
             # enrollment and verified custody, not a per-release manual plan.
             result=self.poll_custody()
