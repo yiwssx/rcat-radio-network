@@ -603,6 +603,43 @@ class StageAdapter:
         return {'status': 'healthy', 'source_sha': receipt['source_sha'], 'archive_sha256': j['to'],
                 'previous_archive_sha256': next_previous, 'operation': operation}
 
+    def accepted_chain(self, current, previous, journal):
+        """Trace only healthy, consumed custody activations to the accepted archive."""
+        require(journal['operation']=='activate' and journal['status']=='healthy'
+                and journal['to']==current and journal['from']==previous
+                and self.verify()['archive_sha256']==current,'Unsettled Radio baseline')
+        request=journal['request_id']
+        seen=set()
+        while current!=BOUNDED_ARCHIVE:
+            receipt,_=self.known(current)
+            require(receipt['verification']==CUSTODY_VERIFICATION
+                    and receipt['source_sha'] not in seen and matches(DIGEST,previous)
+                    and matches(NONCE,request),'Unverified Radio predecessor')
+            seen.add(receipt['source_sha'])
+            before=self.known(previous)[0]['source_sha']
+            consumed=self.read_json(self.root/'transactions'/request)
+            saved=self.read_json(self.root/('bounded-activation-'+before+'.json'))
+            require(type(consumed) is dict and set(consumed)==REQUEST_KEYS
+                    and consumed['schema']==1 and consumed['component']==COMPONENT
+                    and consumed['operation']=='activate' and consumed['request_id']==request
+                    and consumed['machine_id']==self.runtime.host_id()
+                    and consumed['archive_sha256']==current and consumed['source_sha']==receipt['source_sha']
+                    and consumed['expected_current']==previous
+                    and type(saved) is dict and set(saved)=={'transaction','authority_digest'}
+                    and saved['transaction']==consumed
+                    and re.fullmatch(r'sha256:[0-9a-f]{64}',saved['authority_digest']),
+                    'Broken Radio acceptance chain')
+            request=consumed['expected_journal_request_id']
+            current,previous=previous,consumed['expected_previous']
+        require(seen and BOUNDED_BASE not in seen and matches(NONCE,request)
+                and self.known(current)[0]['source_sha']==BOUNDED_BASE,
+                'Missing accepted Radio anchor')
+        anchor=self.read_json(self.root/'transactions'/request)
+        require(anchor['archive_sha256']==current and anchor['source_sha']==BOUNDED_BASE
+                and anchor['request_id']==request and anchor['machine_id']==self.runtime.host_id(),
+                'Radio anchor transaction differs')
+        return seen|{BOUNDED_BASE},request
+
     def poll_bounded(self, current, previous, journal, *, measure_only=False):
         """One separately root-enrolled activation from protected L3 custody.
 
@@ -616,9 +653,13 @@ class StageAdapter:
         keys={'kind','machine_id','request_id','authority_digest','baseline',
               'expected_current','expected_previous','expected_journal_request_id',
               'issued_at','expires_at'}
-        require(type(a) is dict and set(a)==keys and a['kind']=='rcat.radio.stage.bounded-activation.v1'
+        successor=type(a) is dict and a.get('kind')=='rcat.radio.stage.bounded-activation.v2'
+        require(type(a) is dict and set(a)==keys
+                and (successor or a['kind']=='rcat.radio.stage.bounded-activation.v1')
                 and a['machine_id']==machine and matches(NONCE,a['request_id'])
-                and a['baseline']==BOUNDED_BASE and a['expected_current']==BOUNDED_ARCHIVE
+                and ((successor and matches(SHA,a['baseline']) and a['baseline'] not in (BOUNDED_BASE,'0'*40)
+                      and matches(DIGEST,a['expected_current']) and a['expected_current']!=BOUNDED_ARCHIVE)
+                     or (not successor and a['baseline']==BOUNDED_BASE and a['expected_current']==BOUNDED_ARCHIVE))
                 and (a['expected_previous'] is None or matches(DIGEST,a['expected_previous']))
                 and matches(NONCE,a['expected_journal_request_id'])
                 and isinstance(a['authority_digest'],str) and a['authority_digest'].startswith('sha256:')
@@ -630,7 +671,7 @@ class StageAdapter:
             return datetime.strptime(value,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc).timestamp()
         start,end=utc(a['issued_at']),utc(a['expires_at'])
         require(start<=self.now() and start<end<=start+30*86400,'Invalid bounded authorization window')
-        marker=self.root/('bounded-activation-'+BOUNDED_BASE+'.json')
+        marker=self.root/('bounded-activation-'+a['baseline']+'.json')
         authority='sha256:'+hashlib.sha256(raw).hexdigest()
         if os.path.lexists(marker):
             saved=self.read_json(marker)
@@ -647,14 +688,17 @@ class StageAdapter:
         require(current==a['expected_current'] and previous==a['expected_previous']
                 and journal is not None and journal['request_id']==a['expected_journal_request_id']
                 and journal['status']=='healthy','Accepted Radio baseline differs')
-        require(self.known(current)[0]['source_sha']==BOUNDED_BASE,'Accepted Radio source differs')
+        require(self.known(current)[0]['source_sha']==a['baseline'],'Accepted Radio source differs')
+        seen,manual_id=({BOUNDED_BASE},journal['request_id'])
+        if successor:
+            seen,manual_id=self.accepted_chain(current,previous,journal)
         # A still-unconsumed manual transaction is never overridden by automation.
         manual=self.root/'transaction.json'
         manual_raw=self.read(manual) if os.path.lexists(manual) else None
         if manual_raw is not None:
             q=admission.unique_json(manual_raw)
             require(type(q) is dict and set(q)==REQUEST_KEYS and matches(NONCE,q['request_id'])
-                    and q['request_id']==journal['request_id']
+                    and q['request_id']==manual_id
                     and self.read_json(self.root/'transactions'/q['request_id'])==q,
                     'Manual Radio transaction requires reconciliation')
         for path in (INTAKE_POLICY.parent,INTAKE_ROOT):
@@ -679,20 +723,22 @@ class StageAdapter:
         legacy_keys={'baseline','bridge'}
         exact=set(enrollment)==legacy_keys|{'source','tree'}
         require((set(enrollment)==legacy_keys or exact)
-                and enrollment['baseline']==BOUNDED_BASE
+                and enrollment['baseline']==a['baseline']
+                and (not successor or (exact and enrollment['bridge']==a['baseline']))
                 and matches(SHA,enrollment['bridge']),
                 'Bounded Radio intake enrollment differs')
         if exact:
             # Shared L3 verifies the immutable commit/tree independently. The
             # exact tree pin stays bound by the raw companion authority digest.
             require(matches(SHA,enrollment['source']) and matches(SHA,enrollment['tree'])
-                    and enrollment['source'] not in (BOUNDED_BASE,enrollment['bridge']),
+                    and enrollment['source'] not in seen and enrollment['source']!=enrollment['bridge']
+                    and '0'*40 not in (enrollment['source'],enrollment['tree']),
                     'Invalid exact Radio enrollment')
         require(not measure_only or exact, 'Exact Radio enrollment required for measurement')
         limit=min(end,utc(c['expires_at']),utc(p['expires_at']))
         require(utc(p['issued_at'])<=utc(c['issued_at'])<=self.now()<limit,
                 'Bounded Radio intake expired or inactive')
-        prefix='radio-bounded-'+BOUNDED_BASE
+        prefix='radio-bounded-'+a['baseline']
         resolved=INTAKE_ROOT/(prefix+'.resolved.json')
         if not os.path.lexists(resolved):
             return {'status':'waiting_verified_custody','operation':'poll'}
