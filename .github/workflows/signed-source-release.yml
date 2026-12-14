@@ -243,6 +243,7 @@ jobs:
       - name: Verify the opt-in exact reviewed Radio merge before signing
         if: github.event_name == 'push'
         env:
+          RADIO_AUTO_RELEASE: ${{ vars.RCAT_RADIO_AUTO_RELEASE }}
           RADIO_PR_HEAD: ${{ vars.RCAT_RADIO_PILOT_PR_HEAD }}
           RADIO_PR_TREE: ${{ vars.RCAT_RADIO_PILOT_PR_TREE }}
           RADIO_PR_BASE: ${{ vars.RCAT_RADIO_PILOT_PR_BASE }}
@@ -462,7 +463,7 @@ jobs:
               return True
 
 
-          def reviewed_radius(git, api, base, source, now):
+          def reviewed_radius(git, api, base, source, start, now):
               radius_delta(git, base, source)
               matches = api("/commits/" + source + "/pulls?per_page=100")
               need(type(matches) is list and len(matches) == 1)
@@ -471,30 +472,49 @@ jobs:
               head = matches[0]["head"]["sha"]
               tree = git("rev-parse", source + "^{tree}").strip().decode("ascii")
               pins = dict(RADIO_PR_HEAD=head, RADIO_PR_TREE=tree)
-              reviewed_merge(pins, source, utc(matches[0]["merged_at"]), now, git, api, number)
+              reviewed_merge(pins, source, start, now, git, api, number)
               return reviewed_ci(head, source, api)
 
 
-          if __name__ == "__main__":
-              if any(os.getenv(x) for x in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE",
-                                            "RADIO_PR_ISSUED_AT", "RADIO_PR_EXPIRES_AT")):
-                  with Path(os.environ["GITHUB_EVENT_PATH"]).open("rb") as event_file:
-                      raw = event_file.read(1048577)
-                  need(0 < len(raw) <= 1048576)
-                  need(validate(os.environ, json.loads(raw), cmd, api_get, datetime.now(timezone.utc)))
-                  print("RADIO_REVIEWED_MERGE=PASS")
+          def publication_window(env, clock):
+              # The existing opt-in is the kill switch for subsequent runs.
+              # Reuse the existing timestamps; neither a PR timestamp nor its
+              # merge substitutes for a bounded publisher grant.
+              need(env.get("RADIO_AUTO_RELEASE") == "true")
+              start = utc(env.get("RADIO_PR_ISSUED_AT"))
+              end = utc(env.get("RADIO_PR_EXPIRES_AT"))
+              now = clock().replace(microsecond=0)
+              need(start <= now < end and (end - start).total_seconds() <= 86400)
+              return start, now
+
+
+          def authorize_push(env, event, git, api, clock):
+              start, now = publication_window(env, clock)
+              source = env["GITHUB_SHA"]
+              need(env.get("GITHUB_EVENT_NAME") == "push" and env.get("GITHUB_RUN_ATTEMPT") == "1"
+                   and env.get("GITHUB_REF") == "refs/heads/main"
+                   and env.get("GITHUB_ACTOR") == env.get("GITHUB_TRIGGERING_ACTOR") == "yiwssx"
+                   and env.get("GITHUB_ACTOR_ID") == str(OWNER_ID)
+                   and event["after"] == source and event["repository"]["id"] == REPOSITORY_ID
+                   and event["sender"]["id"] == OWNER_ID and event["ref"] == "refs/heads/main"
+                   and event["forced"] is False and event["deleted"] is False)
+              # Any exact pin selects the existing exact/recovery lane. Partial
+              # exact pins fail there, rather than falling back to radius mode.
+              if any(env.get(key) for key in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE")):
+                  need(validate(env, event, git, api, now))
               else:
-                  with Path(os.environ["GITHUB_EVENT_PATH"]).open("rb") as event_file:
-                      raw = event_file.read(1048577)
-                  need(0 < len(raw) <= 1048576)
-                  event = json.loads(raw)
-                  source = os.environ["GITHUB_SHA"]
-                  need(os.environ["GITHUB_RUN_ATTEMPT"] == "1" and event["after"] == source
-                       and event["repository"]["id"] == REPOSITORY_ID and event["sender"]["id"] == OWNER_ID
-                       and event["ref"] == "refs/heads/main" and event["forced"] is False
-                       and event["deleted"] is False)
-                  need(reviewed_radius(cmd, api_get, event["before"], source, datetime.now(timezone.utc)))
-                  need(api_get("/git/ref/heads/main")["object"]["sha"] == source)
+                  need(reviewed_radius(git, api, event["before"], source, start, now))
+              need(api("/git/ref/heads/main")["object"]["sha"] == source)
+              publication_window(env, clock)  # refuse expiry during PR/CI verification
+
+
+          if __name__ == "__main__":
+              with Path(os.environ["GITHUB_EVENT_PATH"]).open("rb") as event_file:
+                  raw = event_file.read(1048577)
+              need(0 < len(raw) <= 1048576)
+              authorize_push(os.environ, json.loads(raw), cmd, api_get,
+                             lambda: datetime.now(timezone.utc))
+              print("RADIO_REVIEWED_MERGE=PASS")
           PY
       - name: Sign exact downloaded Stage archive bytes with GitHub artifact attestation
         uses: actions/attest@v4

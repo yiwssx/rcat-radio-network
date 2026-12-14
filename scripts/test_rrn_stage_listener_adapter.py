@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import unittest
 
 spec = importlib.util.spec_from_file_location('radio_adapter', Path(__file__).with_name('rrn-stage-listener-adapter.py'))
@@ -51,13 +51,18 @@ class Runtime:
 
 
 class BoundedPublisherTests(unittest.TestCase):
-    def test_bounded_publisher_checks_full_delta(self):
+    @staticmethod
+    def publisher_guard():
         import textwrap
         workflow=Path(__file__).resolve().parents[1]/".github/workflows/signed-source-release.yml"
         code=workflow.read_text().split("Verify the opt-in exact reviewed Radio merge before signing",1)[1]
         code=code.split("<<'PY'\n",1)[1].split("\n          PY\n",1)[0]
         guard={"__name__":"guard"}
         exec(textwrap.dedent(code),guard)
+        return guard
+
+    def test_bounded_publisher_checks_full_delta(self):
+        guard = self.publisher_guard()
         base,source="1"*40,"2"*40
         rows=b":100644 100644 "+b"3"*40+b" "+b"4"*40+b" M\0listener-web/src/app.css\0"
         old,new=b"  --radius: 0.9rem;\n",b"  --radius: 0.875rem;\n"
@@ -68,24 +73,70 @@ class BoundedPublisherTests(unittest.TestCase):
                         "cat-file":old if args[-1]=="3"*40 else after}[args[0]]
             guard["radius_delta"](git,base,source)
         check()
-        from unittest.mock import Mock
         guard["radius_delta"] = Mock()
         now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        start = datetime(2026, 12, 13, tzinfo=timezone.utc)
         review = guard["reviewed_radius"]
         for result in ([], [{}, {}]):
             with self.assertRaises(ValueError):
-                review(None, lambda _: result, base, source, now)
+                review(None, lambda _: result, base, source, start, now)
         guard["reviewed_merge"] = Mock()
         guard["reviewed_ci"] = Mock(return_value=True)
         match = dict(number=55,head={"sha":"3"*40},merged_at="2026-12-13T03:00:00Z")
-        self.assertTrue(review(lambda *_:b"4"*40, lambda _:[match], base, source, now))
+        self.assertTrue(review(lambda *_:b"4"*40, lambda _:[match], base, source, start, now))
         guard["reviewed_ci"].assert_called_once()
-        exec(textwrap.dedent(code),guard)
+        self.assertEqual(guard["reviewed_merge"].call_args.args[2:4], (start, now))
+        guard = self.publisher_guard()
         for bad in (dict(delta=rows+rows),dict(delta=rows.replace(b"100644",b"100755")),
                     dict(after=old.replace(b"0.9",b"0.90")),dict(after=new+b"body{}\n"),
                     dict(after=new.replace(b"0.875",b"0.4")),dict(parents=parent+b" "+b"9"*40)):
             with self.assertRaises(ValueError):
                 check(**bad)
+
+
+    def publisher_fixture(self):
+        guard = self.publisher_guard()
+        clock = lambda: datetime(2026, 12, 14, 13, tzinfo=timezone.utc)
+        env = dict(RADIO_AUTO_RELEASE="true", RADIO_PR_ISSUED_AT="2026-12-14T12:00:00Z",
+                   RADIO_PR_EXPIRES_AT="2026-12-14T14:00:00Z", GITHUB_EVENT_NAME="push",
+                   GITHUB_RUN_ATTEMPT="1", GITHUB_REF="refs/heads/main", GITHUB_ACTOR="yiwssx",
+                   GITHUB_TRIGGERING_ACTOR="yiwssx", GITHUB_ACTOR_ID="48784420", GITHUB_SHA="2"*40)
+        event = dict(before="1"*40, after=env["GITHUB_SHA"], repository=dict(id=1452579160),
+                     sender=dict(id=48784420), ref=env["GITHUB_REF"], forced=False, deleted=False)
+        guard["reviewed_radius"] = Mock(return_value=True)
+        api = Mock(side_effect=lambda _: dict(object=dict(sha=event["after"])))
+        return guard, env, event, clock, api
+
+    def test_recurring_publisher_requires_live_grant_without_per_release_pins(self):
+        guard, env, event, clock, api = self.publisher_fixture()
+        check = guard["authorize_push"]
+        check(env, event, None, api, clock)
+        env["GITHUB_SHA"] = event["after"] = "3"*40
+        event["before"] = "2"*40
+        check(env, event, None, api, clock)
+        self.assertEqual(guard["reviewed_radius"].call_count, 2)
+        for change in (
+            dict(RADIO_AUTO_RELEASE="false"), dict(RADIO_AUTO_RELEASE=""),
+            dict(RADIO_PR_ISSUED_AT=""), dict(RADIO_PR_EXPIRES_AT=""),
+            dict(RADIO_PR_EXPIRES_AT="2026-12-14T13:00:00Z"),
+            dict(RADIO_PR_ISSUED_AT="2026-12-14T13:00:01Z"),
+            dict(RADIO_PR_EXPIRES_AT="2026-12-15T12:00:01Z"),
+            dict(RADIO_PR_EXPIRES_AT="2026-12-14T14:00:00+00:00"),
+            dict(GITHUB_RUN_ATTEMPT="2"),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(dict(env, **change), event, None, api, clock)
+        self.assertEqual(guard["reviewed_radius"].call_count, 2)
+
+    def test_expiry_during_review_and_partial_exact_pins_cannot_pass(self):
+        guard, env, event, clock, api = self.publisher_fixture()
+        expires = datetime(2026, 12, 14, 14, tzinfo=timezone.utc)
+        with self.assertRaises(ValueError):
+            guard["authorize_push"](env, event, None, api, Mock(side_effect=[clock(), expires]))
+        guard["reviewed_radius"].reset_mock()
+        with self.assertRaises(ValueError):
+            guard["authorize_push"](dict(env, RADIO_PR_HEAD="3"*40), event, None, api, clock)
+        guard["reviewed_radius"].assert_not_called()
 
 
 class AdapterTests(unittest.TestCase):
