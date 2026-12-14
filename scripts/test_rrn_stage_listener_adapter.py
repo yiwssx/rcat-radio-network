@@ -68,6 +68,19 @@ class BoundedPublisherTests(unittest.TestCase):
                         "cat-file":old if args[-1]=="3"*40 else after}[args[0]]
             guard["radius_delta"](git,base,source)
         check()
+        from unittest.mock import Mock
+        guard["radius_delta"] = Mock()
+        now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+        review = guard["reviewed_radius"]
+        for result in ([], [{}, {}]):
+            with self.assertRaises(ValueError):
+                review(None, lambda _: result, base, source, now)
+        guard["reviewed_merge"] = Mock()
+        guard["reviewed_ci"] = Mock(return_value=True)
+        match = dict(number=55,head={"sha":"3"*40},merged_at="2026-12-13T03:00:00Z")
+        self.assertTrue(review(lambda *_:b"4"*40, lambda _:[match], base, source, now))
+        guard["reviewed_ci"].assert_called_once()
+        exec(textwrap.dedent(code),guard)
         for bad in (dict(delta=rows+rows),dict(delta=rows.replace(b"100644",b"100755")),
                     dict(after=old.replace(b"0.9",b"0.90")),dict(after=new+b"body{}\n"),
                     dict(after=new.replace(b"0.875",b"0.4")),dict(parents=parent+b" "+b"9"*40)):

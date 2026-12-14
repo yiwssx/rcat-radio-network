@@ -437,7 +437,10 @@ jobs:
                                         git("ls-tree", revision, "--", path)))
                       need(hashlib.sha256(git("show", revision+":"+path)).hexdigest() == digest)
               reviewed_merge(env, source, start, now, git, api, number)
-              head = env["RADIO_PR_HEAD"]
+              return reviewed_ci(env["RADIO_PR_HEAD"], source, api)
+
+
+          def reviewed_ci(head, source, api):
               r = api("/actions/workflows/418090119/runs?head_sha=" + head
                       + "&event=pull_request&per_page=10")
               rows = r["workflow_runs"]
@@ -459,6 +462,19 @@ jobs:
               return True
 
 
+          def reviewed_radius(git, api, base, source, now):
+              radius_delta(git, base, source)
+              matches = api("/commits/" + source + "/pulls?per_page=100")
+              need(type(matches) is list and len(matches) == 1)
+              number = matches[0]["number"]
+              need(type(number) is int and number > 0)
+              head = matches[0]["head"]["sha"]
+              tree = git("rev-parse", source + "^{tree}").strip().decode("ascii")
+              pins = dict(RADIO_PR_HEAD=head, RADIO_PR_TREE=tree)
+              reviewed_merge(pins, source, utc(matches[0]["merged_at"]), now, git, api, number)
+              return reviewed_ci(head, source, api)
+
+
           if __name__ == "__main__":
               if any(os.getenv(x) for x in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE",
                                             "RADIO_PR_ISSUED_AT", "RADIO_PR_EXPIRES_AT")):
@@ -477,7 +493,7 @@ jobs:
                        and event["repository"]["id"] == REPOSITORY_ID and event["sender"]["id"] == OWNER_ID
                        and event["ref"] == "refs/heads/main" and event["forced"] is False
                        and event["deleted"] is False)
-                  radius_delta(cmd, event["before"], source)
+                  need(reviewed_radius(cmd, api_get, event["before"], source, datetime.now(timezone.utc)))
                   need(api_get("/git/ref/heads/main")["object"]["sha"] == source)
           PY
       - name: Sign exact downloaded Stage archive bytes with GitHub artifact attestation
