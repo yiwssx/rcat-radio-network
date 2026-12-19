@@ -4,7 +4,7 @@ on:
   # No release from adapter/docs changes; owner must explicitly enable push.
   push:
     branches: [main]
-    paths: ['listener-web/**']
+    paths: ['listener-web/**', '.github/workflows/signed-source-release.yml']
   workflow_dispatch:
     inputs:
       candidate_kind:
@@ -126,7 +126,14 @@ jobs:
             git diff --no-renames --name-only -z "$PUSH_BEFORE" "$GITHUB_SHA" > "$delta"
             test -s "$delta"
             recovery=false
-            if [[ "$PUSH_BEFORE" == 3fdf4f18d3b3139008fee4f563b8f75c8a31fee5 || "$PUSH_BEFORE" == cc0393d22659b9807cc4c87d97e3f38056a02edd || "$PUSH_BEFORE" == 1c60a089d78261310d505fc8413a5ccb7b1d0067 ]]; then
+            retained_bridge=false
+            if [[ "$PUSH_BEFORE" == eb347edf89b3de8ab781ba99a8bf70d68a968442 ]]; then
+              if cmp -s "$delta" <(printf '%s\0' '.github/workflows/signed-source-release.yml'); then
+                retained_bridge=true
+                [[ "$(git rev-parse 'HEAD:listener-web')" == e1168eefbf787a109c1d39624f4633fb3d133712 ]]
+              fi
+            fi
+            if [[ "$retained_bridge" == true || "$PUSH_BEFORE" == 3fdf4f18d3b3139008fee4f563b8f75c8a31fee5 || "$PUSH_BEFORE" == cc0393d22659b9807cc4c87d97e3f38056a02edd || "$PUSH_BEFORE" == 1c60a089d78261310d505fc8413a5ccb7b1d0067 ]]; then
               recovery=true
               [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo 'Radio recovery requires the first run of its reviewed push' >&2; exit 1; }
               [[ "$REVIEWED_RECOVERY_BASE" == "$PUSH_BEFORE" ]] || { echo 'Missing or mismatched RCAT_RADIO_PILOT_PR_BASE' >&2; exit 1; }
@@ -135,7 +142,9 @@ jobs:
               [[ "$(git rev-list --parents -n 1 "$GITHUB_SHA")" == "$GITHUB_SHA $PUSH_BEFORE" ]] || { echo 'Radio recovery requires one exact parent' >&2; exit 1; }
             fi
             while IFS= read -r -d '' path; do
-              if [[ "$PUSH_BEFORE" == 1c60a089d78261310d505fc8413a5ccb7b1d0067 ]]; then
+              if [[ "$retained_bridge" == true ]]; then
+                [[ "$path" == '.github/workflows/signed-source-release.yml' ]]
+              elif [[ "$PUSH_BEFORE" == 1c60a089d78261310d505fc8413a5ccb7b1d0067 ]]; then
                 [[ "$path" == 'listener-web/scripts/check-stage-signing-history.sh' || "$path" == '.github/workflows/signed-source-release.yml' ]]
               elif [[ "$recovery" == true ]]; then
                 [[ "$path" == 'listener-web/scripts/test-stage-browser.mjs' || "$path" == '.github/workflows/signed-source-release.yml' ]]
@@ -409,7 +418,24 @@ jobs:
                   b".github/workflows/signed-source-release.yml": b"M",
                   b"listener-web/scripts/test-stage-browser.mjs": b"M",
               }
-              if base == HISTORY_FIX_BASE:
+              if base == "eb347edf89b3de8ab781ba99a8bf70d68a968442":
+                  workflow = ".github/workflows/signed-source-release.yml"
+                  listener_tree = b"e1168eefbf787a109c1d39624f4633fb3d133712"
+                  need(git("rev-parse", base + "^{tree}").strip() ==
+                       b"ffa3ab8e59415aa9f3d1dcd90210aeda8cf6f596")
+                  need(git("rev-parse", base + ":listener-web").strip() == listener_tree
+                       and git("rev-parse", source + ":listener-web").strip() == listener_tree)
+                  need(delta(base, source) == {workflow.encode(): b"M"})
+                  for revision in (base, source):
+                      need(re.fullmatch(rb"100644 blob [0-9a-f]{40}\t"+re.escape(workflow.encode())+rb"\n",
+                                        git("ls-tree", revision, "--", workflow)))
+                  related = api("/commits/" + source + "/pulls?per_page=100")
+                  need(type(related) is list and len(related) == 1)
+                  number = related[0]["number"]
+                  need(type(number) is int and number > 0)
+                  reviewed_merge(env, source, start, now, git, api, number)
+                  return reviewed_ci(env["RADIO_PR_HEAD"], source, api)
+              elif base == HISTORY_FIX_BASE:
                   need(git("rev-parse", base + "^{tree}").strip() == HISTORY_FIX_BASE_TREE.encode())
                   need(parent(base, RETRY_BASE) and parent(RETRY_BASE, RECOVERY_BASE)
                        and parent(RECOVERY_BASE, ORIGINAL_BRIDGE))
