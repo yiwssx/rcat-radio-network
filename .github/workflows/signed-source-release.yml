@@ -127,6 +127,11 @@ jobs:
             test -s "$delta"
             recovery=false
             retained_bridge=false
+            if [[ "$PUSH_BEFORE" == 8886d6088badebb226829fe69f15c20961b762b9 ]]; then
+              cmp -s "$delta" <(printf '%s\0' '.github/workflows/rrn22-listener-candidate.yml' '.github/workflows/signed-source-release.yml')
+              retained_bridge=true
+              [[ "$(git rev-parse 'HEAD:listener-web')" == e1168eefbf787a109c1d39624f4633fb3d133712 ]]
+            fi
             if [[ "$PUSH_BEFORE" == eb347edf89b3de8ab781ba99a8bf70d68a968442 ]]; then
               if cmp -s "$delta" <(printf '%s\0' '.github/workflows/signed-source-release.yml'); then
                 retained_bridge=true
@@ -143,7 +148,7 @@ jobs:
             fi
             while IFS= read -r -d '' path; do
               if [[ "$retained_bridge" == true ]]; then
-                [[ "$path" == '.github/workflows/signed-source-release.yml' ]]
+                [[ "$path" == '.github/workflows/signed-source-release.yml' || ("$PUSH_BEFORE" == 8886d6088badebb226829fe69f15c20961b762b9 && "$path" == '.github/workflows/rrn22-listener-candidate.yml') ]]
               elif [[ "$PUSH_BEFORE" == 1c60a089d78261310d505fc8413a5ccb7b1d0067 ]]; then
                 [[ "$path" == 'listener-web/scripts/check-stage-signing-history.sh' || "$path" == '.github/workflows/signed-source-release.yml' ]]
               elif [[ "$recovery" == true ]]; then
@@ -252,6 +257,7 @@ jobs:
       - name: Verify the opt-in exact reviewed Radio merge before signing
         if: github.event_name == 'push'
         env:
+          RADIO_METADATA_TOKEN: ${{ github.token }}
           RADIO_AUTO_RELEASE: ${{ vars.RCAT_RADIO_AUTO_RELEASE }}
           RADIO_PR_HEAD: ${{ vars.RCAT_RADIO_PILOT_PR_HEAD }}
           RADIO_PR_TREE: ${{ vars.RCAT_RADIO_PILOT_PR_TREE }}
@@ -304,9 +310,12 @@ jobs:
                   def redirect_request(self, *args, **kwargs):
                       return None
 
+              token = os.environ.get("RADIO_METADATA_TOKEN", "")
+              need(bool(token and not any(ch.isspace() for ch in token)))
               opener = build_opener(NoRedirect())
               with opener.open(Request("https://api.github.com/repos/" + REPOSITORY + path,
                                        headers={"Accept": "application/vnd.github+json",
+                                                "Authorization": "Bearer " + token,
                                                 "X-GitHub-Api-Version": "2022-11-28",
                                                 "User-Agent": "rcat-radio-exact-publication"}),
                                timeout=12) as reply:
@@ -418,7 +427,28 @@ jobs:
                   b".github/workflows/signed-source-release.yml": b"M",
                   b"listener-web/scripts/test-stage-browser.mjs": b"M",
               }
-              if base == "eb347edf89b3de8ab781ba99a8bf70d68a968442":
+              if base == "8886d6088badebb226829fe69f15c20961b762b9":
+                  workflow = ".github/workflows/signed-source-release.yml"
+                  pr_ci = ".github/workflows/rrn22-listener-candidate.yml"
+                  listener_tree = b"e1168eefbf787a109c1d39624f4633fb3d133712"
+                  origin = "eb347edf89b3de8ab781ba99a8bf70d68a968442"
+                  need(parent(base, origin)
+                       and git("rev-parse", base + "^{tree}").strip() == b"5395bd44e28d4ecdc42bd0f1f69511a17b6ae98d")
+                  need(delta(origin, base) == {workflow.encode(): b"M"}
+                       and delta(base, source) == {workflow.encode(): b"M", pr_ci.encode(): b"M"})
+                  need(all(git("rev-parse", rev + ":listener-web").strip() == listener_tree
+                           for rev in (origin, base, source)))
+                  for revision in (base, source):
+                      for path in (workflow, pr_ci):
+                          need(re.fullmatch(rb"100644 blob [0-9a-f]{40}\t"+re.escape(path.encode())+rb"\n",
+                                            git("ls-tree", revision, "--", path)))
+                  related = api("/commits/" + source + "/pulls?per_page=100")
+                  need(type(related) is list and len(related) == 1)
+                  number = related[0]["number"]
+                  need(type(number) is int and number > 0)
+                  reviewed_merge(env, source, start, now, git, api, number)
+                  return reviewed_ci(env["RADIO_PR_HEAD"], source, api)
+              elif base == "eb347edf89b3de8ab781ba99a8bf70d68a968442":
                   workflow = ".github/workflows/signed-source-release.yml"
                   listener_tree = b"e1168eefbf787a109c1d39624f4633fb3d133712"
                   need(git("rev-parse", base + "^{tree}").strip() ==
