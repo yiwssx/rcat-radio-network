@@ -259,6 +259,7 @@ jobs:
         env:
           RADIO_METADATA_TOKEN: ${{ github.token }}
           RADIO_AUTO_RELEASE: ${{ vars.RCAT_RADIO_AUTO_RELEASE }}
+          RADIO_RELEASE_SCOPE: ${{ vars.RCAT_RADIO_RELEASE_SCOPE }}
           RADIO_PR_HEAD: ${{ vars.RCAT_RADIO_PILOT_PR_HEAD }}
           RADIO_PR_TREE: ${{ vars.RCAT_RADIO_PILOT_PR_TREE }}
           RADIO_PR_BASE: ${{ vars.RCAT_RADIO_PILOT_PR_BASE }}
@@ -392,6 +393,41 @@ jobs:
                    and float(before[1]) != float(after[1]))
 
 
+          PRODUCT_LISTENER_LIBRARY = re.compile(
+              rb"listener-web/src/lib/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*"
+              rb"[A-Za-z0-9][A-Za-z0-9_-]*\.(?:svelte|js|ts|css)"
+          )
+          PRODUCT_LISTENER_ROOT = {b"listener-web/src/App.svelte", b"listener-web/src/app.css"}
+
+
+          def product_delta(git, base, source):
+              # Compare the entire tree, not just paths that triggered the workflow.
+              # Build, dependencies, admission, browser smoke and entrypoint are excluded.
+              need(OID.fullmatch(base) and OID.fullmatch(source) and base != source
+                   and "0" * 40 not in (base, source))
+              need(git("rev-list", "--parents", "-n", "1", source).split()
+                   == [source.encode(), base.encode()])
+              rows = git("diff-tree", "--no-commit-id", "--raw", "-r", "-z",
+                         "--no-renames", "--no-abbrev", base, source, "--").split(b"\0")
+              need(len(rows) >= 3 and len(rows) % 2 == 1 and rows[-1] == b"")
+              seen = set()
+              empty = b"0" * 40
+              for record, path in zip(rows[0:-1:2], rows[1:-1:2]):
+                  need(path not in seen and (path in PRODUCT_LISTENER_ROOT
+                       or PRODUCT_LISTENER_LIBRARY.fullmatch(path)))
+                  seen.add(path)
+                  fields = re.fullmatch(
+                      rb":(000000|100644) (000000|100644) ([a-f0-9]{40}) ([a-f0-9]{40}) ([AMD])",
+                      record,
+                  )
+                  need(fields is not None)
+                  old_mode, new_mode, old, new, status = fields.groups()
+                  need((old == empty) == (old_mode == b"000000")
+                       and (new == empty) == (new_mode == b"000000")
+                       and old != new
+                       and status == (b"A" if old == empty else b"D" if new == empty else b"M"))
+
+
           def validate(env, event, git, api, now):
               if not any(env.get(x, "") for x in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE",
                                                  "RADIO_PR_ISSUED_AT", "RADIO_PR_EXPIRES_AT")):
@@ -519,8 +555,9 @@ jobs:
               return True
 
 
-          def reviewed_radius(git, api, base, source, start, now):
-              radius_delta(git, base, source)
+          def reviewed_successor(git, api, base, source, start, now, scope):
+              check_delta = product_delta if scope == "reviewed-product-v1" else radius_delta
+              check_delta(git, base, source)
               matches = api("/commits/" + source + "/pulls?per_page=100")
               need(type(matches) is list and len(matches) == 1)
               number = matches[0]["number"]
@@ -554,12 +591,14 @@ jobs:
                    and event["after"] == source and event["repository"]["id"] == REPOSITORY_ID
                    and event["sender"]["id"] == OWNER_ID and event["ref"] == "refs/heads/main"
                    and event["forced"] is False and event["deleted"] is False)
-              # Any exact pin selects the existing exact/recovery lane. Partial
-              # exact pins fail there, rather than falling back to radius mode.
+              scope = env.get("RADIO_RELEASE_SCOPE", "")
+              need(scope in {"", "reviewed-product-v1"})
+              # Exact pins and recurring product authority may never be mixed.
+              # Partial legacy exact pins still refuse, never falling back.
               if any(env.get(key) for key in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE")):
-                  need(validate(env, event, git, api, now))
+                  need(scope == "" and validate(env, event, git, api, now))
               else:
-                  need(reviewed_radius(git, api, event["before"], source, start, now))
+                  need(reviewed_successor(git, api, event["before"], source, start, now, scope))
               need(api("/git/ref/heads/main")["object"]["sha"] == source)
               publication_window(env, clock)  # refuse expiry during PR/CI verification
 

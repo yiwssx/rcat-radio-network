@@ -76,14 +76,14 @@ class BoundedPublisherTests(unittest.TestCase):
         guard["radius_delta"] = Mock()
         now = datetime(2026, 12, 14, tzinfo=timezone.utc)
         start = datetime(2026, 12, 13, tzinfo=timezone.utc)
-        review = guard["reviewed_radius"]
+        review = guard["reviewed_successor"]
         for result in ([], [{}, {}]):
             with self.assertRaises(ValueError):
-                review(None, lambda _: result, base, source, start, now)
+                review(None, lambda _: result, base, source, start, now, "")
         guard["reviewed_merge"] = Mock()
         guard["reviewed_ci"] = Mock(return_value=True)
         match = dict(number=55,head={"sha":"3"*40},merged_at="2026-12-13T03:00:00Z")
-        self.assertTrue(review(lambda *_:b"4"*40, lambda _:[match], base, source, start, now))
+        self.assertTrue(review(lambda *_:b"4"*40, lambda _:[match], base, source, start, now, ""))
         guard["reviewed_ci"].assert_called_once()
         self.assertEqual(guard["reviewed_merge"].call_args.args[2:4], (start, now))
         guard = self.publisher_guard()
@@ -103,7 +103,7 @@ class BoundedPublisherTests(unittest.TestCase):
                    GITHUB_TRIGGERING_ACTOR="yiwssx", GITHUB_ACTOR_ID="48784420", GITHUB_SHA="2"*40)
         event = dict(before="1"*40, after=env["GITHUB_SHA"], repository=dict(id=1452579160),
                      sender=dict(id=48784420), ref=env["GITHUB_REF"], forced=False, deleted=False)
-        guard["reviewed_radius"] = Mock(return_value=True)
+        guard["reviewed_successor"] = Mock(return_value=True)
         api = Mock(side_effect=lambda _: dict(object=dict(sha=event["after"])))
         return guard, env, event, clock, api
 
@@ -114,7 +114,7 @@ class BoundedPublisherTests(unittest.TestCase):
         env["GITHUB_SHA"] = event["after"] = "3"*40
         event["before"] = "2"*40
         check(env, event, None, api, clock)
-        self.assertEqual(guard["reviewed_radius"].call_count, 2)
+        self.assertEqual(guard["reviewed_successor"].call_count, 2)
         for change in (
             dict(RADIO_AUTO_RELEASE="false"), dict(RADIO_AUTO_RELEASE=""),
             dict(RADIO_PR_ISSUED_AT=""), dict(RADIO_PR_EXPIRES_AT=""),
@@ -126,17 +126,102 @@ class BoundedPublisherTests(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(dict(env, **change), event, None, api, clock)
-        self.assertEqual(guard["reviewed_radius"].call_count, 2)
+        self.assertEqual(guard["reviewed_successor"].call_count, 2)
 
     def test_expiry_during_review_and_partial_exact_pins_cannot_pass(self):
         guard, env, event, clock, api = self.publisher_fixture()
         expires = datetime(2026, 12, 14, 14, tzinfo=timezone.utc)
         with self.assertRaises(ValueError):
             guard["authorize_push"](env, event, None, api, Mock(side_effect=[clock(), expires]))
-        guard["reviewed_radius"].reset_mock()
+        guard["reviewed_successor"].reset_mock()
         with self.assertRaises(ValueError):
             guard["authorize_push"](dict(env, RADIO_PR_HEAD="3"*40), event, None, api, clock)
-        guard["reviewed_radius"].assert_not_called()
+        guard["reviewed_successor"].assert_not_called()
+
+
+    def test_product_scope_validates_real_commit_and_full_tree_before_signing(self):
+        _, env, event, clock, _ = self.publisher_fixture()
+        guard = self.publisher_guard()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args])
+            def commit(message):
+                git("add", ".")
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", message)
+                return git("rev-parse", "HEAD").strip().decode()
+            git("init", "-q")
+            app = root / "listener-web/src/App.svelte"
+            app.parent.mkdir(parents=True)
+            app.write_text("<p>Schedule</p>")
+            base = commit("current listener")
+            app.write_text("<p>Today's schedule</p>")
+            lib = root / "listener-web/src/lib"
+            lib.mkdir()
+            (lib / "schedule-display.ts").write_text('export const label = "Today"')
+            source = commit("listener schedule display")
+            head = "4"*40
+            run = 41
+            tree = git("rev-parse", source+"^{tree}").strip().decode()
+            repo = dict(id=1452579160, full_name="yiwssx/rcat-radio-network", private=False)
+            responses = {
+                "/commits/"+source+"/pulls?per_page=100": [dict(number=60, head=dict(sha=head))],
+                "/pulls/60": dict(number=60, state="closed", merged=True, draft=False,
+                    merge_commit_sha=source, merged_by=dict(id=48784420),
+                    merged_at="2026-12-14T12:01:00Z",
+                    head=dict(sha=head, repo=repo), base=dict(ref="main", repo=repo)),
+                "/git/commits/"+head: dict(sha=head, tree=dict(sha=tree)),
+                "/actions/workflows/418090119/runs?head_sha="+head+"&event=pull_request&per_page=10":
+                    dict(total_count=1, workflow_runs=[dict(id=run, head_sha=head, event="pull_request",
+                         workflow_id=418090119, repository=repo, head_repository=repo,
+                         status="completed", conclusion="success")]),
+                "/actions/runs/41/jobs?filter=latest&per_page=20": dict(total_count=1, jobs=[
+                    dict(name="Check, test, build and package static listener", head_sha=head,
+                         run_id=run, status="completed", conclusion="success")]),
+                "/git/ref/heads/main": dict(object=dict(sha=source)),
+            }
+            env["GITHUB_SHA"] = source
+            event.update(before=base, after=source)
+            authorize = guard["authorize_push"]
+            with self.assertRaises(ValueError):
+                authorize(env, event, git, responses.__getitem__, clock)
+            for scope in ("reviewed-product-v2", "unknown"):
+                with self.assertRaises(ValueError):
+                    authorize(dict(env, RADIO_RELEASE_SCOPE=scope), event, git,
+                              responses.__getitem__, clock)
+            env["RADIO_RELEASE_SCOPE"] = "reviewed-product-v1"
+            authorize(env, event, git, responses.__getitem__, clock)
+            with self.assertRaises(ValueError):
+                authorize(dict(env, RADIO_PR_HEAD=head), event, git, responses.__getitem__, clock)
+            for path, key, invalid in (
+                ("/pulls/60", "merged_by", dict(id=123)),
+                ("/git/commits/"+head, "tree", dict(sha="5"*40)),
+                ("/git/ref/heads/main", "object", dict(sha="5"*40)),
+            ):
+                with self.subTest(path=path), patch.dict(responses[path], {key:invalid}):
+                    with self.assertRaises(ValueError):
+                        authorize(env, event, git, responses.__getitem__, clock)
+            job = responses["/actions/runs/41/jobs?filter=latest&per_page=20"]["jobs"][0]
+            with patch.dict(job, {"conclusion":"failure"}), self.assertRaises(ValueError):
+                authorize(env, event, git, responses.__getitem__, clock)
+
+            # Real Git raw records for the unprotected addition and removal, then
+            # a protected mixed edit and a symlink (neither may reach API lookup).
+            (lib / "schedule-display.ts").unlink()
+            removed = commit("remove unused listener helper")
+            guard["product_delta"](git, source, removed)
+            app.write_text("<p>Next programme</p>")
+            (root / "listener-web/package.json").write_text("{}")
+            mixed = commit("listener plus dependency policy")
+            with self.assertRaises(ValueError):
+                guard["product_delta"](git, removed, mixed)
+            (lib / "external.ts").symlink_to("/tmp/unreviewed")
+            linked = commit("unsupported listener symlink")
+            with self.assertRaises(ValueError):
+                guard["product_delta"](git, mixed, linked)
+            with self.assertRaises(ValueError):
+                guard["product_delta"](git, base, removed)
 
 
 class AdapterTests(unittest.TestCase):
@@ -267,6 +352,9 @@ class AdapterTests(unittest.TestCase):
     def test_exact_bounded_custody_preserves_native_transaction(self):
         self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40})
 
+    def test_recurring_successor_consumes_authorized_publisher_tooling_edge(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40},tooling=True)
+
     def test_exact_bounded_custody_refuses_source_mismatch_before_start(self):
         self.exercise_bounded_custody({"source":"3"*40,"tree":"f"*40}, error="candidate differs")
 
@@ -291,7 +379,7 @@ class AdapterTests(unittest.TestCase):
         self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40},
                                       error="verified custody receipt differs", measure=True, drift=True)
 
-    def exercise_bounded_custody(self, exact_fields, *, error=None, measure=False, drift=False):
+    def exercise_bounded_custody(self, exact_fields, *, error=None, measure=False, drift=False, tooling=False):
         old=self.first()
         new=self.admit(True)
         custody,policy=self.make_verified_custody(new)
@@ -398,6 +486,9 @@ class AdapterTests(unittest.TestCase):
             policy.write_bytes(adapter.json_bytes(legacy))
             comp["pending"]["radio"]=dict(baseline=new["source_sha"],bridge=new["source_sha"],
                                           source=third,tree="b"*40)
+            if tooling:
+                comp["pending"]["radio"].update(
+                    bridge="8"*40, bridge_tree="9"*40, release_scope="reviewed-product-v1")
             companion.write_bytes(adapter.json_bytes(comp))
             authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
             prefix="radio-bounded-"+new["source_sha"]
