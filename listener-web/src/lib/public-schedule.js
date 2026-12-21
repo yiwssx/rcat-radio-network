@@ -8,6 +8,14 @@
 const ZONE = 'Asia/Bangkok';
 const STATION_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+07:00$/;
 
+/** @param {string} iso A matched STATION_ISO timestamp. */
+function parseStationTime(iso) {
+  const time = Date.parse(iso);
+  // Date.parse can normalize impossible dates and 24:00 instead of rejecting them.
+  const local = Number.isFinite(time) && new Date(time + 7 * 60 * 60 * 1000).toISOString();
+  return local && local.slice(0, 19) === iso.slice(0, 19) ? time : NaN;
+}
+
 /** @param {unknown} item @returns {item is Record<string, unknown>} */
 const object = (item) => typeof item === 'object' && item !== null && !Array.isArray(item);
 
@@ -29,8 +37,8 @@ export function parsePublicSchedule(raw, now = Date.now()) {
         typeof item.title !== 'string' || !item.title.trim() || item.title.length > 160 ||
         typeof item.starts_at !== 'string' || typeof item.ends_at !== 'string' ||
         !STATION_ISO.test(item.starts_at) || !STATION_ISO.test(item.ends_at)) return null;
-    const start = Date.parse(item.starts_at);
-    const end = Date.parse(item.ends_at);
+    const start = parseStationTime(item.starts_at);
+    const end = parseStationTime(item.ends_at);
     if (!Number.isFinite(start) || !Number.isFinite(end) ||
         end <= start || end - start > 86400000) return null;
     shows.push({ title: item.title.trim(), starts_at: item.starts_at, ends_at: item.ends_at });
