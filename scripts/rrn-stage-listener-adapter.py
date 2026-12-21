@@ -721,11 +721,24 @@ class StageAdapter:
                 'Bounded Radio intake authority differs')
         enrollment=c['pending']['radio']
         legacy_keys={'baseline','bridge'}
-        exact=set(enrollment)==legacy_keys|{'source','tree'}
-        require((set(enrollment)==legacy_keys or exact)
+        fields=set(enrollment)
+        exact_keys=legacy_keys|{'source','tree'}
+        transition=fields==exact_keys|{'release_scope','bridge_tree'}
+        exact=fields==exact_keys or transition
+        # The root-owned, digest-bound companion is created only after
+        # authenticated Git/L3 validation of the exact publisher tooling edge.
+        # Keep the historical v2 direct-successor contract unless that proof
+        # is supplied; the adapter never treats a tooling commit as runtime.
+        require((fields==legacy_keys or exact)
                 and enrollment['baseline']==a['baseline']
-                and (not successor or (exact and enrollment['bridge']==a['baseline']))
-                and matches(SHA,enrollment['bridge']),
+                and matches(SHA,enrollment['bridge'])
+                and (not successor or (exact and (transition or enrollment['bridge']==a['baseline'])))
+                and (not transition or (successor
+                     and enrollment['release_scope']=='reviewed-product-v1'
+                     and matches(SHA,enrollment['bridge_tree'])
+                     and '0'*40 not in (enrollment['bridge'],enrollment['bridge_tree'])
+                     and enrollment['bridge']!=a['baseline']
+                     and enrollment['bridge_tree']!=enrollment['tree'])),
                 'Bounded Radio intake enrollment differs')
         if exact:
             # Shared L3 verifies the immutable commit/tree independently. The
