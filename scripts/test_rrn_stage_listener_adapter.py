@@ -355,6 +355,10 @@ class AdapterTests(unittest.TestCase):
     def test_recurring_successor_consumes_authorized_publisher_tooling_edge(self):
         self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40},tooling=True)
 
+    def test_component_successor_consumes_authorized_publisher_tooling_edge(self):
+        self.exercise_bounded_custody({"source":SECOND_SOURCE,"tree":"f"*40},
+                                      tooling="reviewed-component-v2")
+
     def test_exact_bounded_custody_refuses_source_mismatch_before_start(self):
         self.exercise_bounded_custody({"source":"3"*40,"tree":"f"*40}, error="candidate differs")
 
@@ -488,7 +492,8 @@ class AdapterTests(unittest.TestCase):
                                           source=third,tree="b"*40)
             if tooling:
                 comp["pending"]["radio"].update(
-                    bridge="8"*40, bridge_tree="9"*40, release_scope="reviewed-product-v1")
+                    bridge="8"*40, bridge_tree="9"*40,
+                    release_scope=tooling if isinstance(tooling,str) else "reviewed-product-v1")
             companion.write_bytes(adapter.json_bytes(comp))
             authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
             prefix="radio-bounded-"+new["source_sha"]
@@ -497,6 +502,19 @@ class AdapterTests(unittest.TestCase):
                           authority_digest=authority,pins=new_pin,deployment_executed=False))
             next_auth=json.loads((self.root/"bounded-activation.json").read_bytes())
             self.put("bounded-activation.json",adapter.json_bytes(dict(next_auth,authority_digest=authority)))
+            if tooling:
+                # Only a protected companion using a recognized explicit scope may activate.
+                valid=comp["pending"]["radio"]["release_scope"]
+                comp["pending"]["radio"]["release_scope"]="unknown-component-scope"
+                companion.write_bytes(adapter.json_bytes(comp))
+                invalid_authority="sha256:"+hashlib.sha256(companion.read_bytes()).hexdigest()
+                self.put("bounded-activation.json",adapter.json_bytes(dict(next_auth,authority_digest=invalid_authority)))
+                with self.assertRaisesRegex(adapter.Refused,"intake enrollment differs"):
+                    self.poll_custody()
+                self.assertEqual(self.a.pointer("current"),new["archive_sha256"])
+                comp["pending"]["radio"]["release_scope"]=valid
+                companion.write_bytes(adapter.json_bytes(comp))
+                self.put("bounded-activation.json",adapter.json_bytes(dict(next_auth,authority_digest=authority)))
             self.assertEqual(self.poll_custody()["source_sha"],third)
             self.assertEqual(self.poll_custody()["status"],"no_pending_activation")
             self.assertEqual(self.a.accepted_chain(*self.a.state())[0],sources|{third})
