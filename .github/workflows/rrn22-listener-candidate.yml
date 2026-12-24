@@ -69,6 +69,61 @@ jobs:
           print("RADIO_READ_ONLY_METADATA_TOKEN=PASS")
           PY
 
+      - name: Verify opt-in listener component scope without signing
+        run: |
+          python3 -I -B - <<'PY'
+          import pathlib
+          import textwrap
+
+          workflow = pathlib.Path(".github/workflows/signed-source-release.yml").read_text()
+          script = workflow.split("python3 -I -B - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+          ns = {"__name__": "radio_scope_ci"}
+          exec(compile(textwrap.dedent(script), "signed-release-guard", "exec"), ns)
+          base, source = "1" * 40, "2" * 40
+          old, new = b"3" * 40, b"4" * 40
+
+          def verify(path, status=b"M", component=True, mode=b"100644"):
+              a, b = (b"0" * 40, new) if status == b"A" else (old, b"0" * 40) if status == b"D" else (old, new)
+              before = b"000000" if status == b"A" else mode
+              after = b"000000" if status == b"D" else mode
+              rows = b":" + before + b" " + after + b" " + a + b" " + b + b" " + status + b"\0" + path + b"\0"
+              def git(*args):
+                  if args[0] == "rev-list":
+                      return f"{source} {base}\n".encode()
+                  assert args[0] == "diff-tree"
+                  return rows
+              try:
+                  ns["product_delta"](git, base, source, component=component)
+              except ValueError:
+                  return False
+              return True
+
+          assert verify(b"listener-web/src/components/PlayerPanel.svelte", b"A")
+          assert verify(b"listener-web/src/components/PlayerPanel.svelte", b"D")
+          assert verify(b"listener-web/src/lib/public-schedule.js", component=False)
+          assert not verify(b"listener-web/src/components/PlayerPanel.svelte", component=False)
+          assert verify(b"listener-web/public/fonts/NotoSansThai-VF.ttf")
+          assert verify(b"listener-web/scripts/test-schedule.mjs")
+          assert not verify(b"listener-web/public/fonts/NotoSansThai-VF.ttf", b"D")
+          for path in (
+              b"listener-web/src/main.ts",
+              b"listener-web/src/components/AuthPanel.svelte",
+              b"listener-web/src/lib/adminSettings.js",
+              b"listener-web/src/lib/secret.ts",
+              b"listener-web/public/images/RCAT.png",
+              b"listener-web/public/images/new.png",
+              b"listener-web/scripts/test-stage-browser.mjs",
+              b"listener-web/package-lock.json",
+              b"listener-web/vite.config.ts",
+              b"docker/compose.yaml",
+              b".github/workflows/signed-source-release.yml",
+          ):
+              assert not verify(path), path
+          assert not verify(b"listener-web/src/lib/example.js", mode=b"120000")
+          assert not verify(b"listener-web/src/lib/example.js", mode=b"100755")
+          print("RADIO_COMPONENT_SCOPE=PASS")
+          PY
+
       - name: Install supported Node.js
         uses: actions/setup-node@v4
         with:

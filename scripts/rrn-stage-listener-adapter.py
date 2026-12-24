@@ -734,7 +734,7 @@ class StageAdapter:
                 and matches(SHA,enrollment['bridge'])
                 and (not successor or (exact and (transition or enrollment['bridge']==a['baseline'])))
                 and (not transition or (successor
-                     and enrollment['release_scope']=='reviewed-product-v1'
+                     and enrollment['release_scope'] in ('reviewed-product-v1','reviewed-component-v2')
                      and matches(SHA,enrollment['bridge_tree'])
                      and '0'*40 not in (enrollment['bridge'],enrollment['bridge_tree'])
                      and enrollment['bridge']!=a['baseline']
