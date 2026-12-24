@@ -400,7 +400,30 @@ jobs:
           PRODUCT_LISTENER_ROOT = {b"listener-web/src/App.svelte", b"listener-web/src/app.css"}
 
 
-          def product_delta(git, base, source):
+          COMPONENT_STATIC = {
+              b"listener-web/public/images/rcat-campus-original.webp",
+              b"listener-web/public/fonts/NotoSansThai-VF.ttf",
+              b"listener-web/public/fonts/OFL.txt",
+              b"listener-web/scripts/test-live-info.mjs",
+              b"listener-web/scripts/test-schedule.mjs",
+          }
+          COMPONENT_SOURCE = re.compile(
+              rb"listener-web/src/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)*"
+              rb"[A-Za-z0-9][A-Za-z0-9_-]*\.(?:svelte|js|ts|css)"
+          )
+          COMPONENT_EXCLUDED = re.compile(rb"auth|credential|secret|payment|database|migration|admin", re.I)
+
+
+          def component_path(path, status):
+              # The fixed Stage archive admits only existing public assets and compiled JS/CSS.
+              if path in COMPONENT_STATIC:
+                  return status == b"M"
+              return (COMPONENT_SOURCE.fullmatch(path) is not None
+                      and COMPONENT_EXCLUDED.search(path) is None
+                      and path not in {b"listener-web/src/main.ts", b"listener-web/src/main.js"})
+
+
+          def product_delta(git, base, source, component=False):
               # Compare the entire tree, not just paths that triggered the workflow.
               # Build, dependencies, admission, browser smoke and entrypoint are excluded.
               need(OID.fullmatch(base) and OID.fullmatch(source) and base != source
@@ -413,8 +436,7 @@ jobs:
               seen = set()
               empty = b"0" * 40
               for record, path in zip(rows[0:-1:2], rows[1:-1:2]):
-                  need(path not in seen and (path in PRODUCT_LISTENER_ROOT
-                       or PRODUCT_LISTENER_LIBRARY.fullmatch(path)))
+                  need(path not in seen)
                   seen.add(path)
                   fields = re.fullmatch(
                       rb":(000000|100644) (000000|100644) ([a-f0-9]{40}) ([a-f0-9]{40}) ([AMD])",
@@ -422,6 +444,8 @@ jobs:
                   )
                   need(fields is not None)
                   old_mode, new_mode, old, new, status = fields.groups()
+                  need(component_path(path, status) if component else
+                       (path in PRODUCT_LISTENER_ROOT or PRODUCT_LISTENER_LIBRARY.fullmatch(path)))
                   need((old == empty) == (old_mode == b"000000")
                        and (new == empty) == (new_mode == b"000000")
                        and old != new
@@ -556,8 +580,12 @@ jobs:
 
 
           def reviewed_successor(git, api, base, source, start, now, scope):
-              check_delta = product_delta if scope == "reviewed-product-v1" else radius_delta
-              check_delta(git, base, source)
+              if scope == "reviewed-component-v2":
+                  product_delta(git, base, source, component=True)
+              elif scope == "reviewed-product-v1":
+                  product_delta(git, base, source)
+              else:
+                  radius_delta(git, base, source)
               matches = api("/commits/" + source + "/pulls?per_page=100")
               need(type(matches) is list and len(matches) == 1)
               number = matches[0]["number"]
@@ -592,7 +620,7 @@ jobs:
                    and event["sender"]["id"] == OWNER_ID and event["ref"] == "refs/heads/main"
                    and event["forced"] is False and event["deleted"] is False)
               scope = env.get("RADIO_RELEASE_SCOPE", "")
-              need(scope in {"", "reviewed-product-v1"})
+              need(scope in {"", "reviewed-product-v1", "reviewed-component-v2"})
               # Exact pins and recurring product authority may never be mixed.
               # Partial legacy exact pins still refuse, never falling back.
               if any(env.get(key) for key in ("RADIO_PR_HEAD", "RADIO_PR_TREE", "RADIO_PR_BASE")):
