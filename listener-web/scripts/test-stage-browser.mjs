@@ -6,6 +6,45 @@ import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// A response may complete only a live, locally-created numeric request.
+// Never invoke a value looked up using an unchecked wire message.
+function dispatchCdpResponse(pending, message) {
+  const id = message?.id;
+  if (!Number.isSafeInteger(id) || id <= 0 || !pending.has(id)) return false;
+  const settle = pending.get(id);
+  if (typeof settle !== 'function') return false;
+  pending.delete(id);
+  settle(message);
+  return true;
+}
+
+// Exercise the same dispatcher used by the browser smoke, without a browser.
+// Run before launching Chromium so the existing CI entry point cannot skip it.
+{
+  const received = [];
+  const pending = new Map([[1, message => received.push(message)], [2, 'not a callback']]);
+  for (const message of [null, false, 0, '1', [], {}, { method: 'Fetch.requestPaused' }]) {
+    assert.equal(dispatchCdpResponse(pending, message), false, 'Non-response message was dispatched');
+  }
+  for (const id of [undefined, null, false, 0, -1, 1.5, '1', '__proto__', {}, [], NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 2, 3]) {
+    assert.equal(dispatchCdpResponse(pending, { id }), false, 'Unexpected or malformed response was dispatched');
+  }
+  assert.deepEqual(received, []);
+  assert.equal(pending.size, 2, 'Refused messages must not consume pending entries');
+  const success = { id: 1, result: { value: 'expected' } };
+  assert.equal(dispatchCdpResponse(pending, success), true);
+  assert.equal(received[0], success, 'Deliver the original response to the local callback');
+  assert.equal(pending.has(1), false);
+  assert.equal(dispatchCdpResponse(pending, success), false, 'Duplicate response must not dispatch again');
+  const failure = { id: 4, error: { message: 'expected error' } };
+  pending.set(4, message => received.push(message));
+  assert.equal(dispatchCdpResponse(pending, failure), true);
+  assert.equal(received[1], failure);
+  assert.equal(pending.has(4), false);
+  assert.equal(received.length, 2);
+}
+console.log('PASS: CDP response dispatch validates numeric IDs and local callbacks; unknown and duplicate responses refused');
+
 const chromeBin = process.argv[2];
 assert.ok(chromeBin, 'Pass the existing CI Chromium/Chrome executable');
 const origin = 'http://127.0.0.1:4174';
@@ -88,9 +127,12 @@ try {
   }
   ws.addEventListener('message', event => {
     const message = JSON.parse(event.data);
-    if (message.id) {
-      pending.get(message.id)?.(message);
-      pending.delete(message.id);
+    if (!message || typeof message !== 'object' || Array.isArray(message)) {
+      failures.push('Invalid DevTools message');
+      return;
+    }
+    if (Object.hasOwn(message, 'id')) {
+      dispatchCdpResponse(pending, message);
     } else if (message.method === 'Fetch.requestPaused') {
       const { request, requestId } = message.params;
       const url = new URL(request.url);
