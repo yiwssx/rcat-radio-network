@@ -16,7 +16,7 @@ GitHub Issues are the **sole work tracker**. [Master #1](https://github.com/yiws
 | Icecast MP3 stream | [HTTPS stream](https://radio.rcat.ac.th:8600/main.mp3) |
 | LibreTime administration | [HTTPS Admin login](https://radio.rcat.ac.th:8700/login) |
 
-Listening does not require an administrator account. Admin access uses authorized LibreTime credentials. DJs use the authenticated LibreTime **Show Source**, documented in the [Live DJ SOP](docs/RRN-04-LIVE-DJ-SOP.md).
+Listening does not require an administrator account. Admin access uses authorized LibreTime credentials. DJs use the authenticated LibreTime **Show Source**, documented in the [Live DJ SOP](docs/operations.md#live-dj--autodj-handoff).
 
 The deployed access arrangement uses the existing RMS Apache for the static listener page and HTTPS Admin proxy, with native Icecast TLS on IOT for the stream. The radio runtime retains the vendor's ten-service Compose stack, including PostgreSQL and RabbitMQ.
 
@@ -35,15 +35,16 @@ The archive contains sensitive credentials and must stay private. No isolated re
 
 ## Documentation and operation
 
-- [Accepted stack decision](docs/RRN-00-STACK-DECISION.md) and [host boundaries](docs/RRN-01-HOST-BOUNDARIES.md).
-- [Live DJ and AutoDJ fallback](docs/RRN-04-LIVE-DJ-SOP.md).
-- [HTTPS access arrangement](docs/RRN-05-HTTPS-ACCESS-V2.md) and [installation references](docs/RRN-05-FINAL-INSTALLATION.md).
-- [Final certificate-renewal handoff](docs/RRN-05-FINAL-HANDOFF.md).
-- [Backup, recovery and operator SOP](docs/RRN-06-BACKUP-RECOVERY-SOP.md).
+| Canonical document | Responsibility |
+| --- | --- |
+| [Station architecture](docs/station-architecture.md) | Product and service selection, shared-host ownership, private interfaces and preflight |
+| [Deployment and access](docs/deployment-and-access.md) | Public ingress, TLS, controlled changes and scoped rollback |
+| [Public listener](docs/public-listener.md) | Static listener, metadata and schedule contracts, release and rollback |
+| [Station operations](docs/operations.md) | Live DJ, certificate maintenance, backup and isolated recovery |
+| [Staging release](docs/staging-release.md) | Independent exact signed artifact admission and isolated staging transaction |
 
-The scripts in `scripts/` are operation-specific guarded tools, not a command sequence to rerun on a working installation. Preserve existing data volumes and the historical checkout; use the relevant procedure for a specifically requested change.
+Listener code-specific documentation remains in [listener-web](listener-web/README.md). Each canonical document links its original historical source at an immutable Git revision; retired snapshots are not separate active files. Work status, acceptance and closure remain in Issues. Scripts are guarded operation-specific tools, not a sequence to rerun on a working installation.
 
-Routine station operation includes scheduling audio, managing users, monitoring the existing renewal scheduler, maintaining distinct strong credentials, holding the required broadcast rights, and using protected remote-DJ transport. The existing Show Source TCP path is not TLS by default. These responsibilities are described in the handoff; no extra implementation work is opened here.
 
 ## Manual signed source candidate
 
