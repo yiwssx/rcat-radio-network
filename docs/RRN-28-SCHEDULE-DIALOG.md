@@ -1,5 +1,7 @@
 # RRN-28 — Real LibreTime program schedule in the public Listener
 
+> Historical technical reference, not a live work tracker. [Canonical Issue #27](https://github.com/yiwssx/rcat-radio-network/issues/27) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-28-SCHEDULE-DIALOG.md) is retained. Schedule is part of the existing #27/PR #36 scope, not a separate new issue. Do not repeat previously accepted work or perform host operations from this document alone.
+
 ## Scope and evidence
 
 Owner approved showing a **daily / next-seven-days** program schedule inside a compact
@@ -39,7 +41,7 @@ Reference: https://libretime.org/docs/user-manual/playout-history/#exporting-the
    Existing News, Contact, playback, Icecast, LibreTime Admin, and metadata exporter
    remain unchanged. No Apache reload/Docker restart is needed.
 
-## One-pass host adoption (operator action; not yet claimed)
+## One-pass host adoption procedure (separately authorized operator action)
 
 - Use the exact reviewed release SHA of the schedule Python script and verify its
   SHA-256 before running the real RMS `/usr/bin/python script --probe`. It prints
@@ -72,12 +74,10 @@ script, and remove `radio-schedule.json` only after confirming its
 `rcat_public_schedule.schema=1` marker. Preserve the functioning RRN-27 track
 metadata feed and its minute cron, Apache TLS, Icecast, all Docker services.
 
-**Current state:** Candidate GitHub Actions [#43690669765](https://github.com/yiwssx/rcat-radio-network/actions/runs/43690669765) **SUCCESS** on source commit `b80aa73e659c01eaae1047a27e4bee2152c6b7ed` (afterwards only documentation changed). Artifact `rrn22-listener-candidate-e8be14889c833b23ee4982097950d8ad9d97c084` (artifact ID `14151739921`), contains static tar.gz + matching SHA256 and browser screenshots.
+**Historical candidate evidence (2026-11-15):** GitHub Actions [#43690669765](https://github.com/yiwssx/rcat-radio-network/actions/runs/43690669765) **SUCCESS** on source commit `b80aa73e659c01eaae1047a27e4bee2152c6b7ed` (afterwards only documentation changed). Artifact `rrn22-listener-candidate-e8be14889c833b23ee4982097950d8ad9d97c084` (artifact ID `14151739921`), contains static tar.gz + matching SHA256 and browser screenshots.
 
 Checksum-pinned RMS schedule source:
 - `scripts/rrn28-public-schedule-rms.py` at commit `b80aa73e659c01eaae1047a27e4bee2152c6b7ed`
 - `SHA256=d04e17036664e72ee5cadf270bbc5679656d73a2035ec6d63992543e54528c3c`
 
-All code/CI preparation is complete. Actual RMS schedule API probe, publication,
-and Listener cutover still require the operator command and browser UAT; do not
-claim Host or visual UAT passed before that evidence.
+For current owner acceptance and closure, consult [Issue #27](https://github.com/yiwssx/rcat-radio-network/issues/27) and [PR #36](https://github.com/yiwssx/rcat-radio-network/pull/36). A source/CI result alone never establishes runtime acceptance. Do not repeat a previously accepted host operation or create additional work from this procedure.

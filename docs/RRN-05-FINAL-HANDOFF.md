@@ -1,5 +1,7 @@
 # RRN-05 final technical handoff — certificate renewal only
 
+> Historical technical reference, not a live work tracker. [Canonical Issue #7](https://github.com/yiwssx/rcat-radio-network/issues/7) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-05-FINAL-HANDOFF.md) is retained. The final owner-evidence handoff is recorded in the Issue comment 6850151819. This source procedure is retained for separately authorized changes. Do not repeat previously accepted work or perform host operations from this document alone.
+
 ## Previously accepted; never redo
 - IOT LibreTime + native Icecast TLS installed and observed.
 - RMS radio public listener webpage, Apache TLS Admin reverse proxy, scoped RMS firewall and IOT canonical URL accepted.
@@ -13,7 +15,7 @@
 - IOT \`scripts/rrn05-rotate-icecast-cert.py\`: checks domain, certificate/key match, private on-disk backup, recreates **only Icecast** if new cert, accepts native TLS and attempts scoped rollback. If unchanged, prints \`RRN05_CERT_REFRESH=UNCHANGED\`.
 - RMS \`scripts/rrn05-certbot-deploy-hook-rms.sh\`: executes only for renewed lineage \`/etc/letsencrypt/live/radio.rcat.ac.th\`, or for explicit one-time \`RRN05_FORCE=1\`. Verifies inputs, reloads Apache after config syntax validation for both 443 and 8700 certificate, sends bundle via pinned SSH host key and dedicated key to IOT. Other cert lineages exit with no change.
 
-Important: **GitHub merging does not install certificate renewal on either host.** Complete these steps once, report host evidence, and only then close RRN-05. The operator must independently verify the IOT SSH host ED25519 fingerprint before trusting the RMS candidate. Do not paste private keys, session cookies, certificate bundles or passwords into issues/chat.
+Important: **GitHub merging does not install certificate renewal on either host.** For a separately authorized installation, perform these steps once and report Host evidence in the applicable Issue. The operator must independently verify the IOT SSH host ED25519 fingerprint before trusting the RMS candidate. Do not paste private keys, session cookies, certificate bundles or passwords into issues/chat.
 
 ## A. On IOT as existing rcat_iot_admin with sudo
 
@@ -53,8 +55,8 @@ References: https://certbot.eff.org/docs/using.html#renewing-certificates and ht
 
 ## Closure boundary
 
-When one forced sync succeeds **and** the scheduled Certbot renewal mechanism is verified, RRN-05 may be marked **CLOSED — Technical deployment complete** on operator evidence. Do NOT demand additional AutoDJ/DJ music playback, browser E2E, a new UI, or MikroTik testing.
+For an authorized installation, require one successful forced sync **and** evidence of the scheduled Certbot renewal mechanism before technical acceptance. Actual final work disposition is recorded in Issue #7. Do NOT demand additional AutoDJ/DJ music playback, browser E2E, a new UI, or MikroTik testing.
 
 **Subsequent actual use / operator responsibilities**, not a pretext to keep repeating deployment: schedule shows, upload authorized music, manage broadcasters and source secrets, check routine logs/expiry. Before permitting remote users or public broadcasts, the operator must privately ensure strong non-default LibreTime Admin and Icecast/Show Source passwords and rights for recordings. Native Icecast TLS still exposes authenticated Icecast /admin; source TCP 8605 is not inherently encrypted. Protect remote DJ credentials using a suitable encrypted tunnel such as a VPN, or a supported TLS source transport. These are **known security boundaries**, not acceptance claims.
 
-RRN-06 local backup SHA verification has separately passed, but offsite retention and real restore proof remain open in RRN-06. Do not silently mark that scope completed or create duplicate RRN-05 gates for it.
+See #8 for the accepted local archive/checksum, waived isolated restore and deferred offsite/retention scope. Do not silently turn these evidence limits into PASS or create duplicate RRN-05 gates.

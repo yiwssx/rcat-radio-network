@@ -4,23 +4,9 @@ A single online radio station for Roi-Et College of Agriculture and Technology (
 
 This repository contains RCAT deployment scripts, configuration examples and operating documentation. Media uploads, scheduling, playlists, AutoDJ and authenticated Live DJ use the existing LibreTime interface and services.
 
-## Project status
+## Project evidence and work tracking
 
-**Live streaming fix accepted (14 November 2026):** Operator reported that mobile listening previously stopped after ~2 seconds **only on 4G/5G**, while Wi-Fi and desktop listening were unaffected. After the guarded Icecast upgrade to 2.5.0, native HTTPS readiness passed and the operator confirmed mobile listening works **including continuous playback when switching to another mobile app**; background playback had also failed before the upgrade. This confirms app-switch background listening as observed, not untested lock-screen, power-saving, or every mobile OS behavior. This is a successful user-reported symptom resolution, **not proof of a specific TLS/buffer root cause**. LibreTime remains 4.5.0; the earlier 2.4.4 installer and historical stack decision remain historical baseline documents.
-
-**Main technical delivery is complete.** [Master Tracker #1](https://github.com/yiwssx/rcat-radio-network/issues/1) and all seven RRN-00–RRN-06 work items are closed within the owner-approved scope.
-
-| Work | Accepted outcome |
-| --- | --- |
-| Stack and host boundaries — [RRN-00 #2](https://github.com/yiwssx/rcat-radio-network/issues/2), [RRN-01 #3](https://github.com/yiwssx/rcat-radio-network/issues/3) | Selected the vendor stack and completed the isolated host/Compose preflight. |
-| Installation and AutoDJ — [RRN-02 #4](https://github.com/yiwssx/rcat-radio-network/issues/4), [RRN-03 #5](https://github.com/yiwssx/rcat-radio-network/issues/5) | Installed the radio runtime; private scheduled audio was accepted by the owner. Further playlist operations are normal station use. |
-| Live DJ — [RRN-04 #6](https://github.com/yiwssx/rcat-radio-network/issues/6) | Owner confirmed Show Source live handoff and automatic return to AutoDJ. |
-| HTTPS and certificates — [RRN-05 #7](https://github.com/yiwssx/rcat-radio-network/issues/7) | Listener website, HTTPS stream/Admin routes and certificate-sync handoff accepted from operator evidence. |
-| Local backup and SOP — [RRN-06 #8](https://github.com/yiwssx/rcat-radio-network/issues/8) | Actual cold archive and separate SHA-256 check passed. Restore execution was waived by the owner; offsite storage, retention and backup automation are deferred. |
-
-These are recorded acceptance results, not continuous live monitoring. The final issue dispositions take precedence over older pending statements in planning documents.
-
-**Later work:** [Listener UI/UX #22](https://github.com/yiwssx/rcat-radio-network/issues/22) is a deferred follow-up covering the screenshot-reported garbled Thai text, responsive layout and player usability. It does not reopen the completed main delivery. No listener redesign is being implemented as part of this documentation update.
+GitHub Issues are the **sole work tracker**. [Master #1](https://github.com/yiwssx/rcat-radio-network/issues/1) records the approved Radio delivery scope; [#22](https://github.com/yiwssx/rcat-radio-network/issues/22) records Listener UI/UX acceptance and [#27](https://github.com/yiwssx/rcat-radio-network/issues/27) the later metadata/schedule work. Read their current dispositions and linked evidence rather than inferring outstanding work from old specifications, SOPs or source checkouts. The [Icecast upgrade record](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214) contains the owner-reported 4G/5G playback outcome; no continuous health or untested mobile behavior is inferred. The pre-reconciliation README and acceptance table are preserved at [exact historical revision](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/README.md).
 
 ## Station access
 

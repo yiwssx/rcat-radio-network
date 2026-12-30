@@ -1,16 +1,17 @@
 # RRN-01 — Icecast + LibreTime Shared-Host Boundaries
 
 **Updated:** November 12, 2026  
-**Status:** DESIGN COMPLETE — LIVE HOST PREFLIGHT PENDING  
 **Stack:** [RRN-00 accepted Icecast + LibreTime decision](./RRN-00-STACK-DECISION.md)  
 **Scope:** Planning only; no server, Production, DNS, proxy or firewall changes.
+
+> Historical technical reference, not a live work tracker. [Canonical Issue #3](https://github.com/yiwssx/rcat-radio-network/issues/3) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-01-HOST-BOUNDARIES.md) is retained. The requirements below apply to separately authorized changes; old preflight evidence is not continuous current resource availability. Do not repeat previously accepted work or perform host operations from this document alone.
 
 ## Historical evidence — reuse, do not repeat
 
 - Operator previously removed obsolete `rcat_radio_pilot` (two Docker containers, one network, ten named volumes) and saw ports `8600/8605/8606/8700/8750` free at that time.
 - Existing PDF HUB and AnyFlip returned HTTP 200 after that removal.
 - Previous operator inventory recorded Ubuntu 26.04.1 LTS / x86_64 and LAN interface `10.10.1.100`.
-- **None of these observations proves current port/resource availability.** No current live host inspection has been performed.
+- **None of these dated observations proves current port/resource availability.**
 
 Do not repeat successful removal checks or unrelated service tests merely to produce additional evidence.
 
@@ -70,16 +71,18 @@ Stop if host resources or ports conflict; any secret is unsafe; the upstream or 
 
 After an approved installation, stop **only** project `rcat_radio_network`, leaving all three data volumes intact. Never use `docker compose down -v` or host-wide `docker system prune`. Restore radio-only config or backup if necessary; do not assume downgrading an image reverses DB migrations. Revert **only** any explicitly approved radio ingress changes, preserving the rest of the shared proxy. Perform one minimal PDF HUB/AnyFlip regression check after a radio change **only when** there is a plausible interaction.
 
-## Completion status
+## Acceptance requirements
 
-- [x] Document upstream services and exact bundled Icecast dependency.
-- [x] Define radio-only project, paths, credentials, volumes, backups and rollback.
-- [x] Define loopback-only port candidates, correct **Show Source** routing, and public ingress boundary.
-- [x] Exclude untrusted legacy software and destructive shared-host operations.
-- [ ] Confirm current host resources/ports/paths/Compose version **once** before runtime execution.
-- [ ] Render and validate approved merged Compose configuration in a suitable environment.
+Record the following checks in [Issue #3](https://github.com/yiwssx/rcat-radio-network/issues/3), not as a separate checklist here:
 
-**RRN-01 remains OPEN until its actual preflight evidence is collected.** Implementation is RRN-02 and still requires separate approval. No server was accessed or modified in this document update.
+- Upstream services and exact bundled Icecast dependency are documented.
+- Radio-only project, paths, credentials, volumes, backups and rollback are defined.
+- Loopback-only port candidates, Show Source and public ingress boundaries are defined.
+- Untrusted legacy software and destructive shared-host operations are excluded.
+- Current host resources, ports, paths and Compose version are verified once before separately authorized runtime execution.
+- Approved merged Compose configuration is rendered and validated in a suitable environment.
+
+Implementation requires distinct authority under the applicable Issue; this document neither proves a runtime action nor grants one.
 
 ## Sources
 

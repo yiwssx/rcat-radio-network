@@ -1,6 +1,6 @@
 # RRN-27 — Read-only Listener metadata over existing HTTPS 443
 
-**Status:** RMS public metadata file and minute cron installed and operator-accepted 2026-11-15. New CI-built Listener candidate prepared; listener HTML cutover and real-browser UAT not yet completed. Keep RRN-00–06 and UI #22 closed.
+> Historical technical reference, not a live work tracker. [Canonical Issue #27](https://github.com/yiwssx/rcat-radio-network/issues/27) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-27-METADATA-443.md) is retained. Metadata/schedule final owner acceptance is recorded in [PR #36](https://github.com/yiwssx/rcat-radio-network/pull/36). This retains the original technical boundary and operator evidence from 2026-11-15. Do not repeat previously accepted work or perform host operations from this document alone.
 
 ## Operator observations (2026-11-15 11:30 Asia/Bangkok)
 
@@ -52,17 +52,6 @@ The RMS static exporter exposes *only* sanitized, expiring `/radio-metadata.json
 - Remove only the single RRN-27 cron entry and its root-owned executable, and delete radio-metadata.json ONLY after confirming the rcat_public_feed.schema=1 marker.
 - No Apache reload is needed for a static file; don't touch LibreTime/Icecast/Show Source, firewall, DNS, certificates or other RCAT systems.
 
-## Evidence
+## Acceptance evidence location
 
-- [x] External operator HTTP responses and schema evidence
-- [x] Minimal code-only candidate and focused isolated checks
-- [x] Operator confirmed IOT 10.10.1.100:8700 binding and HTTP 200/application/json on both private-LAN header variants (earlier public 500 root cause unproven; no unjustified service restart)
-- [x] Radio host recovered: 10/10 existing Containers Up; IOT API 200/application/json
-- [x] RMS confirmed full strict HTTP 200 JSON parsing and `tracks.previous/current/next` via existing Python interpreter
-- [x] Draft exporter adapted for Python 2.7/3 without new packages (pending focused candidate CI)
-- [x] RMS exact-SHA exporter `--probe`, `--apply`, public 443 sanitization/expiry and single minute Cron: PASS
-- [x] Environment-configured Svelte CI build and candidate artifact: PASS
-- [ ] Operator deploys exact CI artifact to RMS static listener after backup, preserving `radio-metadata.json`
-- [ ] One real-browser UAT for Previous/Now/Next and unaffected player; then PR review/merge and Issue closure
-
-**Disposition:** IOT and RMS metadata production feed PASS; Listener artifact CI PASS. Only Listener static deployment and browser acceptance remain; Issue #27 stays open.
+Track actual source/build, operator publication, browser acceptance and closure in [Issue #27](https://github.com/yiwssx/rcat-radio-network/issues/27), linked PR #36 and exact Actions/receipt evidence. The [original historical checkpoint](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-27-METADATA-443.md#evidence) preserves the old chronological checklist and its evidence limits. Do not treat historical unchecked items as current work, or use source/CI as a substitute for actual operator acceptance.

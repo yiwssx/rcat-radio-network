@@ -5,6 +5,8 @@ description: Safely plan, review, and control Icecast and LibreTime deployments 
 
 # RCAT Shared-Host Deployment Safety
 
+> Work status and acceptance are tracked only in [Master Issue #1](https://github.com/yiwssx/rcat-radio-network/issues/1) and its scoped Issues. This instruction is a technical reference to the original bundled 2.4.4 selection; the later [owner-accepted Icecast 2.5.0 runtime override](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214) is not a new upgrade request. Do not create a competing Markdown tracker or repeat accepted deployment work.
+
 ## Deployment context
 
 The accepted one-station stack is **LibreTime 4.5.0 with bundled Icecast 2.4.4**, using radio-only Docker Compose resources. PDF HUB and AnyFlip are active, unrelated applications and must remain untouched.

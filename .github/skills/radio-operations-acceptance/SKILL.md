@@ -5,6 +5,8 @@ description: Document minimal operations and evidence-based acceptance of one Ic
 
 # RCAT Radio Operations and Acceptance
 
+> Work status and acceptance are tracked only in [Master Issue #1](https://github.com/yiwssx/rcat-radio-network/issues/1) and its scoped Issues. This instruction is a technical reference to the original bundled 2.4.4 selection; the later [owner-accepted Icecast 2.5.0 runtime override](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214) is not a new upgrade request. Do not create a competing Markdown tracker or repeat accepted deployment work.
+
 ## Accepted stack
 
 Use **LibreTime 4.5.0 + its bundled Icecast 2.4.4**, not a separate SHOUTcast DNAS process. One station, no incremental software-license or external hosted-radio subscription fees. No custom streaming gateway, admin app, browser DJ studio or duplicate test pipelines.
