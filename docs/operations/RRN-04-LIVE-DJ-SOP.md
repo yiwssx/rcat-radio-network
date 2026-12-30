@@ -45,7 +45,7 @@ In **Audio**, select the intended microphone/mixer interface. Avoid microphone f
 2. During that DJ's assigned on-air time, begin the microphone/live encoder stream in BUTT to `/show` on local port 8605. Confirm one live source is connected and source priority changes to **Show Source** (automatically if Auto Switch On is enabled).
 3. Listen to the **same** browser stream `http://127.0.0.1:8600/main.mp3`; confirm audible **Live DJ** input, not the scheduled track.
 4. Stop/disconnect BUTT **once**. With Auto Switch Off enabled, verify the **same** listener automatically returns to the already scheduled AutoDJ audio without manually restarting a container, rescheduling music or refreshing network routing.
-5. Record a simple result in existing [RRN-04 #6](../issues/6): `LIVE_DJ_HANDOFF=PASS|FAIL`, `AUTO_DJ_RETURN=PASS|FAIL`. Include only nonsecret observations; reuse already accepted RRN-02/RRN-03 audio proof.
+5. Record a simple result in existing [RRN-04 #6](https://github.com/yiwssx/rcat-radio-network/issues/6): `LIVE_DJ_HANDOFF=PASS|FAIL`, `AUTO_DJ_RETURN=PASS|FAIL`. Include only nonsecret observations; reuse already accepted RRN-02/RRN-03 audio proof.
 
 **Failure handling:** If encoder authentication fails, check the DJ's show assignment, **Who**, Show Source authentication and show time first; if connected but not on-air, check Stream Settings and Show Source switch. A Live DJ input is **not** the Icecast listener output. Do not open more ports, try admin/Master Source credentials, restart the radio project or touch unrelated RCAT services merely to bypass a failed DJ login.
 

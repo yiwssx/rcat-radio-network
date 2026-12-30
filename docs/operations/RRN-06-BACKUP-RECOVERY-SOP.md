@@ -6,9 +6,9 @@
 
 ## Already accepted, do not retest
 
-- [RRN-02 #4](../issues/4): isolated runtime installed, database migrated, ten radio containers running and local LibreTime/Icecast HTTP reachable; scheduled audio accepted.
-- [RRN-04 #6](../issues/6): owner-confirmed Live DJ via `/show` and automatic return to the same `/main.mp3` AutoDJ listener.
-- [RRN-03 #5](../issues/5): closed on November 13 by owner: detailed Playlist UI operations are normal LibreTime usage, **not a deployment acceptance gate**.
+- [RRN-02 #4](https://github.com/yiwssx/rcat-radio-network/issues/4): isolated runtime installed, database migrated, ten radio containers running and local LibreTime/Icecast HTTP reachable; scheduled audio accepted.
+- [RRN-04 #6](https://github.com/yiwssx/rcat-radio-network/issues/6): owner-confirmed Live DJ via `/show` and automatic return to the same `/main.mp3` AutoDJ listener.
+- [RRN-03 #5](https://github.com/yiwssx/rcat-radio-network/issues/5): closed on November 13 by owner: detailed Playlist UI operations are normal LibreTime usage, **not a deployment acceptance gate**.
 
 These observations remain accepted, but they are not a public launch, a data-recovery test, independent licensing evidence, or a statement that the admin password was rotated.
 
@@ -27,7 +27,7 @@ The archive contains **live credentials**. Treat it as **highly sensitive**: roo
 
 ## Approved-loop operator procedure
 
-The versioned [RRN-06 radio-only cold backup script](../scripts/rrn06-radio-backup.py) has two explicit modes:
+The versioned [RRN-06 radio-only cold backup script](../../scripts/rrn06-radio-backup.py) has two explicit modes:
 
 1. **Read-only plan:** `sudo python3 scripts/rrn06-radio-backup.py --plan`. Requires exactly the ten running radio containers, the three **project-labeled local** Docker volumes, and private files. Shows a non-secret summary only. This does not stop or restart containers and does not create backup files.
 2. **Backup with explicit radio-only downtime authorization:** `sudo python3 scripts/rrn06-radio-backup.py --backup --approve-radio-outage`. This is **not** a default or unattended step. Stop **only** Compose project `rcat_radio_network`; archive its frozen volumes/config into `/var/backups/rcat-radio-network`; calculate SHA-256; restart **only** existing radio project containers in a `finally` handler. It neither creates new containers nor touches PDF HUB/AnyFlip.
@@ -49,7 +49,7 @@ The versioned [RRN-06 radio-only cold backup script](../scripts/rrn06-radio-back
 ## Daily operator reference
 
 - **Current local UI:** private SSH tunnel to `127.0.0.1:8700`; never expose admin directly.
-- **Current listener:** private `http://127.0.0.1:8600/main.mp3`; future HTTPS listener must be separately authorized in [RRN-05 #7](../issues/7).
+- **Current listener:** private `http://127.0.0.1:8600/main.mp3`; future HTTPS listener must be separately authorized in [RRN-05 #7](https://github.com/yiwssx/rcat-radio-network/issues/7).
 - **DJ:** assigned LibreTime Show Source via `127.0.0.1:8605` SSH tunnel and `/show`; use the [existing RRN-04 SOP](./RRN-04-LIVE-DJ-SOP.md).
 - **Operations:** start/stop only the named radio Compose project using its pinned runtime files and private env; do not use Docker Engine-wide operations.
 - **Security:** rotate initial `admin/admin` if not already changed. Keep DJ/Admin/source credentials distinct; only public listener audio may be published.

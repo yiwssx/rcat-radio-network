@@ -16,8 +16,8 @@ Prior SHOUTcast selection, legacy builds, managed hosting, media panels and Azur
 ## Source of truth
 
 - [Master tracker #1](https://github.com/yiwssx/rcat-radio-network/issues/1)
-- [Selection record](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/RRN-00-STACK-DECISION.md)
-- [Host boundaries](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/RRN-01-HOST-BOUNDARIES.md)
+- [Selection record](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/architecture/RRN-00-STACK-DECISION.md)
+- [Host boundaries](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/architecture/RRN-01-HOST-BOUNDARIES.md)
 - [Official LibreTime 4.5.0 Compose](https://github.com/libretime/libretime/blob/4.5.0/docker-compose.yml)
 - [Official LibreTime 4.5.0 config](https://github.com/libretime/libretime/blob/4.5.0/docker/config.template.yml)
 - [Official Icecast homepage](https://icecast.org/)
