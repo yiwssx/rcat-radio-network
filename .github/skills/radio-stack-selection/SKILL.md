@@ -5,6 +5,8 @@ description: Maintain the owner-approved zero-fee Icecast 2.4.4 plus LibreTime 4
 
 # RCAT Radio Stack Selection
 
+> Work status and acceptance are tracked only in [Master Issue #1](https://github.com/yiwssx/rcat-radio-network/issues/1) and its scoped Issues. This instruction is a technical reference to the original bundled 2.4.4 selection; the later [owner-accepted Icecast 2.5.0 runtime override](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214) is not a new upgrade request. Do not create a competing Markdown tracker or repeat accepted deployment work.
+
 ## Accepted decision
 
 **RRN-00 #2 is completed for product selection:** use **LibreTime 4.5.0 + the Icecast 2.4.4 image bundled in its official Compose file**. Use a standard free encoder (BUTT or Mixxx) for Live DJ. Incremental software-license and radio-hosting subscription fees must remain **USD 0**.

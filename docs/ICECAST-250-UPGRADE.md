@@ -1,6 +1,6 @@
 # RCAT Radio: Icecast 2.5.0 upgrade — 2026-11-14
 
-**State: reviewed source candidate, not yet deployed.** No Production/Mobile PASS is implied by this document.
+> Historical upgrade procedure and observations (2026-11-14), not a live work tracker. For the actual owner-reported playback outcome see [Master #1's Icecast acceptance](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214); [original procedure at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/ICECAST-250-UPGRADE.md). Do not repeat the accepted upgrade. No independent runtime or untested mobile behavior is implied by this document.
 
 ## Release and dependency decision
 
@@ -77,7 +77,7 @@ Official sources: https://icecast.org/news/end-of-support-2_4_4/ and https://www
 
 ## Simplified direct operation (2026-11-14)
 
-The owner explicitly requested a direct upgrade instead of further separate canary or repeated preflight commands. The --apply path already executes the preflight internally, so only ONE command is necessary after pulling updated source. The script no longer requires /main.mp3 audio within the first seven seconds; that old check caused a rollback even though HTTP/TLS and source readiness were not separately diagnosed. The upgraded container must still run and serve a certificate-valid HTTPS status page. The 2.5.0 upgrade and mobile playback remain pending Host confirmation.
+The owner explicitly requested a direct upgrade instead of further separate canary or repeated preflight commands. The --apply path already executes the preflight internally, so only ONE command is necessary after pulling updated source. The script no longer requires /main.mp3 audio within the first seven seconds; that old check caused a rollback even though HTTP/TLS and source readiness were not separately diagnosed. The upgraded container must still run and serve a certificate-valid HTTPS status page. At this historical procedure checkpoint the 2.5.0 upgrade and mobile playback still required Host confirmation; the later recorded owner outcome is linked above.
 
     sudo python3 scripts/upgrade-icecast-2.5.py --apply --approve-brief-stream-reconnect
 

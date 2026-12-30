@@ -1,5 +1,7 @@
 # RRN-05 — HTTPS access V2 (reuses existing public ports)
 
+> Historical technical reference, not a live work tracker. [Canonical Issue #7](https://github.com/yiwssx/rcat-radio-network/issues/7) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-05-HTTPS-ACCESS-V2.md) is retained. This is the original V2 access specification. Do not infer current acceptance from its dated pre-cutover observations. Do not repeat previously accepted work or perform host operations from this document alone.
+
 ## Decision / scope (2026-11-13)
 
 **Owner requirement:** listener, LibreTime Admin, and Live DJ must each be reachable from outside the campus; authentication applies to management/source, not to listening. This replaces the earlier "disable public 8700 and 8605" assumption. Do not block remote access without a working alternative.
@@ -47,7 +49,7 @@ Refs: https://libretime.org/docs/admin-manual/install/reverse-proxy/ and https:/
 - On IOT: restore the backed-up Radio `general.public_url` and public stream metadata only.
 - On RMS: disable only the new Radio Admin 8700 virtual host and restore preexisting Radio static listener config if a publication attempt fails; leave existing other Apache vhosts and certificates alone.
 
-## Current evidence status
+## Historical pre-cutover evidence (2026-11-13)
 
 - IOT native Icecast TLS installed on private `10.10.1.100:8443` with owner-supplied install PASS.
 - RMS radio.rcat.ac.th TLS 443 responds 403 intentionally until listener publication; cert verified previously.

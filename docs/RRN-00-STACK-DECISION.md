@@ -1,9 +1,11 @@
 # RRN-00 — Accepted Stack: Icecast + LibreTime
 
 **Decision date:** November 12, 2026  
-**Decision status:** ACCEPTED FOR PLANNING — NOT DEPLOYED OR RUNTIME-VERIFIED  
+**Decision scope:** Historical product selection, not runtime verification.  
 **Decision owner:** RCAT project owner (explicit approval in conversation)  
-**Tracker:** [RRN-00 #2](https://github.com/yiwssx/rcat-radio-network/issues/2)
+**Work disposition:** [RRN-00 #2](https://github.com/yiwssx/rcat-radio-network/issues/2)
+
+> Historical technical reference, not a live work tracker. [Canonical Issue #2](https://github.com/yiwssx/rcat-radio-network/issues/2) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-00-STACK-DECISION.md) is retained. The original bundled 2.4.4 selection later gained the owner-accepted 2.5.0 runtime override documented in [the exact issue evidence](https://github.com/yiwssx/rcat-radio-network/issues/1#issuecomment-6879975214). Do not repeat previously accepted work or perform host operations from this document alone.
 
 ## Decision
 
@@ -47,13 +49,13 @@ Do not download proprietary DNAS, purchase SHOUTcast/MediaCP/Centova, or reintro
 
 ## Selection acceptance criteria (RRN-00)
 
-- [x] Owner explicitly selects Icecast rather than SHOUTcast and maintains the USD 0 incremental software/hosting-fee requirement.
-- [x] The upstream version-pinned LibreTime 4.5.0 Compose already bundles Icecast 2.4.4.
-- [x] The matching LibreTime config template already defines the Icecast output.
-- [x] Official LibreTime documentation identifies live input and automatic switching controls.
-- [x] Existing tracker, implementation paths, and dependent acceptance criteria are revised without creating new workstreams.
+- Owner explicitly selects Icecast rather than SHOUTcast and maintains the USD 0 incremental software/hosting-fee requirement.
+- The upstream version-pinned LibreTime 4.5.0 Compose already bundles Icecast 2.4.4.
+- The matching LibreTime config template already defines the Icecast output.
+- Official LibreTime documentation identifies live input and automatic switching controls.
+- Existing tracker, implementation paths, and dependent acceptance criteria are revised without creating new workstreams.
 
-**RRN-00 is a product-selection milestone, not a runtime acceptance gate.** Close RRN-00 as **completed** based on upstream artifacts and owner approval. Keep remaining live proof in existing implementation issues instead:
+**Product selection is distinct from runtime acceptance.** Record the approved selection and live proof in their existing issues as follows:
 - **RRN-01 #3:** One current-host read-only preflight immediately before authorized installation.
 - **RRN-02 #4:** Install the existing upstream bundle within radio-only boundaries and check an actual Icecast listener stream.
 - **RRN-03 #5:** Web media upload and audible AutoDJ playlist.
@@ -61,7 +63,7 @@ Do not download proprietary DNAS, purchase SHOUTcast/MediaCP/Centova, or reintro
 - **RRN-05 #7:** Public player and HTTPS authorization.
 - **RRN-06 #8:** Backup, SOP and proportionate final sign-off.
 
-No code execution or external runtime check has occurred. Keep RRN-01 through RRN-06 open until actual evidence exists.
+The decision document does not itself establish runtime evidence. Read the linked Issues for their final dispositions.
 
 ## Explicit exclusions and guardrails
 

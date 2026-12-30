@@ -2,6 +2,8 @@
 
 **Scope:** One RCAT LibreTime 4.5.0 + bundled Icecast 2.4.4 station. One radio-only Docker Compose project (`rcat_radio_network`). No new agent, CI workflow, hosted backup subscription, control panel, DNS, proxy, firewall, shared Docker Engine change, or other application's data.
 
+> Historical technical reference, not a live work tracker. [Canonical Issue #8](https://github.com/yiwssx/rcat-radio-network/issues/8) records work disposition; [original evidence at 30c4c1a](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/RRN-06-BACKUP-RECOVERY-SOP.md) is retained. Local backup and checksum acceptance, waived isolated restore and deferred offsite/retention are recorded in #8; do not infer recovery proof from closure. Do not repeat previously accepted work or perform host operations from this document alone.
+
 ## Already accepted, do not retest
 
 - [RRN-02 #4](../issues/4): isolated runtime installed, database migrated, ten radio containers running and local LibreTime/Icecast HTTP reachable; scheduled audio accepted.
@@ -53,12 +55,14 @@ The versioned [RRN-06 radio-only cold backup script](../scripts/rrn06-radio-back
 - **Security:** rotate initial `admin/admin` if not already changed. Keep DJ/Admin/source credentials distinct; only public listener audio may be published.
 - **Rights:** filename claims such as `[Copyright Free]` do not substitute for independent authorization to broadcast or redistribute media.
 
-## Exit gates
+## Backup and recovery acceptance requirements
 
-- [x] Safe radio-only backup and restore design documented, without expanding infrastructure.
-- [ ] Actual private archive created with explicit short radio outage approval, SHA-256 recorded.
-- [ ] One isolated restore and usable-data check, or operator-approved release-specific recovery evidence.
-- [ ] Offsite destination and retention chosen for production recovery.
-- [ ] RRN-05 HTTPS/public access, default-admin hardening, content rights and separate launch authorization are satisfied.
+For any separately authorized new backup or recovery operation, record actual evidence in the applicable Issue rather than maintaining a task checklist here:
 
-**Status:** Documentation and source implementation only until actual Host output proves otherwise. Do not close RRN-06 or the Master Tracker based solely on a committed script.
+- Safe radio-only backup and recovery design; no infrastructure expansion.
+- Actual private archive created under scoped outage approval and SHA-256 checked.
+- Isolated restore and usable-data check or an explicitly recorded scope decision; a waiver is **not** a PASS.
+- Owner decision on production recovery offsite destination and retention.
+- Distinct HTTPS/access, credentials, broadcast-rights and release boundaries are retained.
+
+The closure of [Issue #8](https://github.com/yiwssx/rcat-radio-network/issues/8) accepts local archive and checksum only within approved scope; no isolated restore, offsite or unattended recovery is claimed. This SOP on its own authorizes no operation.
