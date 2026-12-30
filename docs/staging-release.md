@@ -1,6 +1,6 @@
-# HDA-08 / A06 — Radio static listener Staging (source-only)
+# Static listener staging release and admission contract
 
-This is the source-only technical staging contract, not an independent active work tracker. For current orchestration acceptance see [deployment-control HDA-08 #75](https://github.com/yiwssx/rcat-deployment-control/issues/75). Original source-only evidence is preserved at [exact revision](https://github.com/yiwssx/rcat-radio-network/blob/30c4c1a668cae401d6f8ef70434687083416a9ac/docs/HDA08-RADIO-LISTENER-STAGING.md).
+This is the source-only technical staging contract, not an independent active work tracker. For current orchestration acceptance see [deployment-control HDA-08 #75](https://github.com/yiwssx/rcat-deployment-control/issues/75). Original source-only evidence is preserved at [exact revision](https://github.com/yiwssx/rcat-radio-network/blob/838ed38620602c6ba5c80c825adc0b05e3d558f3/docs/HDA08-RADIO-LISTENER-STAGING.md).
 
 Approved source scope: **separate static listener staging configuration**, not installation/deployment, not a second station. Existing signed source/vendor-set and the live RMS Apache listener are unchanged. No access to IOT, LibreTime, Icecast, credentials, production webroot, DNS, firewall, public ingress or vendor data. No new publisher authority.
 

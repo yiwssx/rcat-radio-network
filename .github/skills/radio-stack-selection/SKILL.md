@@ -1,6 +1,6 @@
 ---
 name: radio-stack-selection
-description: Maintain the owner-approved zero-fee Icecast 2.4.4 plus LibreTime 4.5.0 stack decision for RCAT Radio Network. Use for scope, license, upstream compatibility, deployment prerequisites, and requests to reconsider a streaming engine or control panel.
+description: Maintain the owner-approved zero-fee Icecast 2.5.0 runtime (original bundled 2.4.4) plus LibreTime 4.5.0 stack decision for RCAT Radio Network. Use for scope, license, upstream compatibility, deployment prerequisites, and requests to reconsider a streaming engine or control panel.
 ---
 
 # RCAT Radio Stack Selection
@@ -9,15 +9,14 @@ description: Maintain the owner-approved zero-fee Icecast 2.4.4 plus LibreTime 4
 
 ## Accepted decision
 
-**RRN-00 #2 is completed for product selection:** use **LibreTime 4.5.0 + the Icecast 2.4.4 image bundled in its official Compose file**. Use a standard free encoder (BUTT or Mixxx) for Live DJ. Incremental software-license and radio-hosting subscription fees must remain **USD 0**.
+Use **LibreTime 4.5.0 + the owner-accepted Icecast 2.5.0 runtime override** of the historical bundled 2.4.4 image. Read #2 and the upgrade evidence for work disposition. Use a standard free encoder (BUTT or Mixxx) for Live DJ. Incremental software-license and radio-hosting subscription fees must remain **USD 0**.
 
-Prior SHOUTcast selection, legacy builds, managed hosting, media panels and AzuraCast are **superseded**. Do not reinstate them or change to Icecast 2.5.x without an explicit new owner decision.
+Prior SHOUTcast selection, legacy builds, managed hosting, media panels and AzuraCast are **superseded**. Do not reinstate them or make another version change without an explicit new owner decision.
 
 ## Source of truth
 
 - [Master tracker #1](https://github.com/yiwssx/rcat-radio-network/issues/1)
-- [Selection record](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/architecture/RRN-00-STACK-DECISION.md)
-- [Host boundaries](https://github.com/yiwssx/rcat-radio-network/blob/main/docs/architecture/RRN-01-HOST-BOUNDARIES.md)
+- [Station architecture and boundaries](../../../docs/station-architecture.md)
 - [Official LibreTime 4.5.0 Compose](https://github.com/libretime/libretime/blob/4.5.0/docker-compose.yml)
 - [Official LibreTime 4.5.0 config](https://github.com/libretime/libretime/blob/4.5.0/docker/config.template.yml)
 - [Official Icecast homepage](https://icecast.org/)
