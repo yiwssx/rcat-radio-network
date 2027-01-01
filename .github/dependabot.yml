@@ -1,0 +1,39 @@
+version: 2
+updates:
+  # Group compatible listener upgrades. Major updates remain separate PRs.
+  - package-ecosystem: npm
+    directory: /listener-web
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+      timezone: Asia/Bangkok
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    groups:
+      listener-compatible:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+  # CI action changes are review-only; the signed publication workflow retains
+  # its current authorization and exact-source gates.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:30"
+      timezone: Asia/Bangkok
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 3
+    groups:
+      actions-compatible:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
