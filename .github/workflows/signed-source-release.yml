@@ -60,7 +60,7 @@ jobs:
           git archive --format=tar --prefix="rcat-radio-source-${GITHUB_SHA}/" "$GITHUB_SHA" | gzip -n -9 > "release/$name"
           (cd release && sha256sum "$name" > "$name.sha256")
       - name: Set up public registry manifest inspection (no pulls or pushes)
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
       - name: Verify complete vendor image-set public manifest bytes
         shell: bash
         run: |
